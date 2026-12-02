@@ -31,6 +31,11 @@ dependencies = [
     "uvicorn>=0.55.0",
 ]
 
+[project.urls]
+Homepage = "https://codeberg.org/civitas-project/itera-lab-report"
+Repository = "https://codeberg.org/civitas-project/itera-lab-report"
+Mirror = "https://github.com/civitas-project/itera-lab-report"
+
 [project.optional-dependencies]
 agent = ["pydantic-ai-slim>=2.77.0"]
 ocr = ["pytesseract>=0.3.13"]

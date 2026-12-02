@@ -1,63 +1,58 @@
-# itera-lab-report Manual: Architecture, Operations, and Reference
+# itera-lab-report Operator and Maintainer Manual
 
-<!-- @gov:MANUAL-HEADER -->
-> **Framework:** Diátaxis (Tutorials, How-Tos, Explanations, Reference) + Progressive Disclosure (ISO/IEC/IEEE 26514:2022)
-> **Package:** `itera-lab-report` (`itera_lab_report`) `0.1.0a1` (CPython 3.14, `AGPL-3.0-only`)
-> **Audience:** Students/Operators, Course Plugin Maintainers, MCP Agent Integrators, Auditors
+Reference manual for `itera-lab-report` `0.1.0a1` (CPython `>=3.14,<3.15`, `AGPL-3.0-only`).
 
----
+## Navigation Map
 
-## Reader Navigation Map
-
-| Role / Task | Destination | Focus |
+| Role or Task | Section | Scope |
 | :--- | :--- | :--- |
-| **First-Time Operator** | [Part I: Onboarding & Quickstart](#part-i-onboarding-mental-model-and-5-minute-quickstart) | Environment probes, workspace setup, first verified PDF/ZIP |
-| **Student / Course Author** | [Part II: Course Workflows & Templates](#part-ii-course-workflows-and-typst-template-cookbook) | CN/DB/OOP plugin contracts, B5/A4 layout rules, manual evidence |
-| **Administrator / Agent Integrator** | [Part III: CLI, TUI, MCP & Runbooks](#part-iii-cli-tui-mcp-and-recovery-runbooks) | Authority HTTP/TLS, Decision Inbox, backups, CAS recovery, MCP |
-| **Systems Engineer** | [Part IV: Storage, Concurrency & Pipeline Internals](#part-iv-architecture-storage-and-pipeline-internals) | SQLite event sourcing, CAS pins, fenced worker leases, verification |
-| **Auditor / Tool Maintainer** | [Part V: Technical Reference Appendix](#part-v-technical-reference-appendix) | Complete CLI grammar, MCP tools, exit codes, gates, open blockers |
+| New operator | [Part 1: Quickstart and Host Probes](#part-1-quickstart-and-host-probes) | Architecture model, host checks, first PDF/ZIP build |
+| Student or course author | [Part 2: Course Plugins and Templates](#part-2-course-plugins-and-templates) | Built-in course plugins, B5/A4 layouts, PDF ingestion |
+| Administrator or agent integrator | [Part 3: Services, TUI, MCP, and Recovery](#part-3-services-tui-mcp-and-recovery) | Authority HTTP/TLS, Decision Inbox, backups, CAS recovery, MCP |
+| Systems developer | [Part 4: Storage and Verification Internals](#part-4-storage-and-verification-internals) | SQLite event store, CAS pins, worker fencing, PDF/SVG gates |
+| Reference lookup | [Part 5: Reference Tables](#part-5-reference-tables) | CLI command grammar, MCP tools, exit codes, quality gates |
 
 ---
 
-## Part I: Onboarding, Mental Model, and 5-Minute Quickstart
+## Part 1: Quickstart and Host Probes
 
-### 1. Core Mental Model
+### 1. Execution Flow
 
-Every state change in `itera-lab-report` moves through one transactional Authority (`AuthorityService` / `AuthorityRuntime`):
+All mutations in `itera-lab-report` pass through one transactional Authority (`AuthorityService` and `AuthorityRuntime`):
 
 ```text
 [CLI / TUI / MCP / SDK]
-          │  (CommandRequest + expected_revisions)
-          ▼
-[Authority SQLite + CAS] ──(OperationIntent + fence_token)──▶ [Worker + bwrap Sandbox]
-          │                                                             │
-          ◀────────────(Candidate Outcome + Provenance)─────────────────┘
-          │
-          ▼
-[Typst --root] ─▶ [PdfSvgDocumentVerifier] ─▶ [DeterministicZipPackager] ─▶ dist/<id>.zip
+          |  (CommandRequest + expected_revisions)
+          v
+[Authority SQLite + CAS] --(OperationIntent + fence_token)--> [Worker + bwrap Sandbox]
+          |                                                             |
+          +<-----------(Candidate Outcome + Provenance)-----------------+
+          |
+          v
+[Typst --root] -> [PdfSvgDocumentVerifier] -> [DeterministicZipPackager] -> dist/<id>.zip
 ```
 
-No CLI flag, TUI action, or external MCP agent edits the canonical SQLite database or CAS directory directly. Every actor submits revision-checked commands and receives typed `ResultEnvelope` outcomes plus deterministic `ExitCode` statuses.
+No CLI flag, TUI keybinding, or MCP tool modifies the canonical SQLite database or CAS directory outside Authority transactions. Every command validates `expected_revisions` and returns a typed `ResultEnvelope` mapped to a deterministic `ExitCode`.
 
-### 2. Five-Minute Runnable Quickstart
+### 2. Runnable Quickstart
 
 ```bash
-# 1. Sync locked workspace dependencies
+# Sync locked dependencies
 uv sync --locked --all-groups
 
-# 2. Inspect host runtime, Typst, SQLite, bubblewrap, and keyring readiness
+# Check host version, Typst, SQLite, bubblewrap, and keyring status
 uv run --locked itera-lab-report version --json
 uv run --locked itera-lab-report doctor --json
 
-# 3. Initialize SQLite + CAS store under local .itera-lab-report directory
+# Initialize SQLite + CAS authority store under .itera-lab-report
 uv run --locked itera-lab-report init --workspace-id ws_main --json
 
-# 4. Create semester, course, and lab report hierarchy
+# Create semester, course, and lab report records
 uv run --locked itera-lab-report workspace semester-add --workspace-id ws_main --semester-id sem_2026_1 --label "2026-1" --expected-ws-rev 1 --json
 uv run --locked itera-lab-report workspace course-add --semester-id sem_2026_1 --course-id crs_db --course-key database --academic-policy allowed --json
 uv run --locked itera-lab-report report create --course-id crs_db --report-id mod8_rep --module-id mod8 --json
 
-# 5. Compile verified PDF + ZIP output with explicit student cover metadata
+# Compile verified PDF + ZIP bundle with explicit cover metadata
 uv run --locked itera-lab-report produce \
   --report-id mod8_rep \
   --title "DML Lanjut: UPDATE dan DELETE" \
@@ -67,47 +62,49 @@ uv run --locked itera-lab-report produce \
   --json
 ```
 
-### 3. Host Diagnostics Interpretation (`itera-lab-report doctor`)
+### 3. Host Readiness (`itera-lab-report doctor`)
 
-`itera-lab-report doctor --json` probes required and optional host tools through `HostSystemProbe`:
-- Required local tools (`runtime.cpython` `3.14.x`, `persistence.sqlite`, `toolchain.uv`, and `toolchain.typst` `typst 0.15.1`) exit with `EXECUTION_FAILURE` (`5`) if absent.
-- Security and optional checks verify live `bwrap --unshare-all --cap-drop ALL --clearenv` (`security.isolation.tier2`), warn and fail closed when `keyring.backends.fail.Keyring` is active (`security.keyring`), and report `PASS` or `WARN` readiness for `ocr.tesseract`, `pdf.pdftotext`, `course.oop.javac`, and `diagrams.plantuml`.
+`itera-lab-report doctor --json` probes required and optional host tools via `HostSystemProbe`:
+
+- Required runtime components (`runtime.cpython` `3.14.x`, `persistence.sqlite`, `toolchain.uv`, and `toolchain.typst`) cause `EXECUTION_FAILURE` (exit code `5`) when absent.
+- Security checks verify live `bwrap --unshare-all --cap-drop ALL --clearenv` isolation (`security.isolation.tier2`) and fail closed when `keyring.backends.fail.Keyring` is active (`security.keyring`).
+- Optional capability probes report `PASS` or `WARN` readiness for `ocr.tesseract`, `pdf.pdftotext`, `course.oop.javac`, and `diagrams.plantuml`.
 
 ---
 
-## Part II: Course Workflows and Typst Template Cookbook
+## Part 2: Course Plugins and Templates
 
-### 1. Built-In Course Plugin Roster
+### 1. Built-In Course Plugins
 
-`itera-lab-report plugin list --json` enumerates three verified candidate plugins from `src/itera_lab_report/plugins/builtins/`:
+`itera-lab-report plugin list --json` inspects the three built-in manifests in `src/itera_lab_report/plugins/builtins/`:
 
-| Plugin ID | Course Key | Tier | Paper | Verified Automated Capabilities | External / Manual Dependency |
+| Plugin ID | Course Key | Isolation Tier | Paper | Automated Capabilities | External Requirements |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `itera_lab_report.course.computer_networks` | `computer-networks` | `tier_0_native` | ISO B5 (`176x250mm`) | `verify_vlsm` subnet containment, overlap check, host capacity, OSPF wildcard verification via `ipaddress` | Cisco Packet Tracer simulator captures require manual evidence (`BLK-SIMULATOR-PT`) |
-| `itera_lab_report.course.database` | `database` | `tier_1_isolated` | ISO B5 (`176x250mm`) | `verify_sql` static forbidden-statement screen + isolated SQLite schema/query execution inside `bwrap` | Live institutional MariaDB/PostgreSQL server queries use manual/authorized evidence |
-| `itera_lab_report.course.object_oriented_programming` | `object-oriented-programming` | `tier_1_isolated` | ISO A4 (`210x297mm`) | `compile_run_java` (`javac`/`java` inside `bwrap`), `render_uml_svg` offline SVG generator, root `.java` ZIP bundling | Requires host OpenJDK `>=17`; visual inspections still validate diagram legibility |
+| `itera_lab_report.course.computer_networks` | `computer-networks` | `tier_0_native` | ISO B5 (`176x250mm`) | `verify_vlsm` subnet containment, overlap checks, host capacity, and OSPF wildcard verification via `ipaddress` | Simulator captures (such as Packet Tracer) use authorized manual evidence |
+| `itera_lab_report.course.database` | `database` | `tier_1_isolated` | ISO B5 (`176x250mm`) | `verify_sql` static forbidden-statement filtering plus isolated SQLite schema/query execution in `bwrap` | Live institutional MariaDB or PostgreSQL execution uses manual or configured host access |
+| `itera_lab_report.course.object_oriented_programming` | `object-oriented-programming` | `tier_1_isolated` | ISO A4 (`210x297mm`) | `compile_run_java` (`javac`/`java` in `bwrap`), `render_uml_svg` offline SVG generator, root `.java` ZIP packaging | Requires host OpenJDK `>=17`; human inspection verifies visual UML clarity |
 
-### 2. B5 & A4 Template Standards (`src/itera_lab_report/resources/templates/`)
+### 2. Typst Templates (`src/itera_lab_report/resources/templates/`)
 
-- Shared ISO B5 template (`b5.typ`) serves `computer-networks` and `database` courses with `25.4mm` (`72pt`) margins, Garamond/Liberation Serif `12pt` body prose (`leading: 0.75em`, `spacing: 0.75em`), centered `18pt` bold H1 headings, symmetric cover title banner (`top-edge: "bounds", bottom-edge: "bounds"`), proportional inline monospace (`0.90em` scaling cleanly inside `8.5pt` summary boxes and `12pt` prose), and left-aligned tables (`par(justify: false, leading: 0.55em)`).
-- ISO A4 OOP template (`a4.typ`) sets `210x297mm` page geometry, `72.89pt` top / `72pt` side-bottom margins, proportional `0.90em` inline monospace, and `output-figure` / `comparison-table` helpers.
-- Published wheels exclude third-party proprietary fonts and institutional PNG logos (`NOTICE`), so pass explicit host font directories (`font_dirs`) and cleared asset paths when rendering institutional reports locally.
+- `b5.typ` defines the shared ISO B5 layout (`176mm x 250mm`, `25.4mm` margins, Garamond/Liberation Serif `12pt` body prose with `leading: 0.75em` and `spacing: 0.75em`, centered `18pt` bold H1 headings, cover title banner with `top-edge: "bounds"` and `bottom-edge: "bounds"`, `0.90em` proportional inline monospace, and `par(justify: false, leading: 0.55em)` inside tables).
+- `a4.typ` provides the ISO A4 layout for Object-Oriented Programming (`72.89pt` top margin, `72pt` side/bottom margins, `0.90em` inline monospace, and `output-figure` / `comparison-table` helpers).
+- Distributed wheels exclude proprietary fonts and institutional PNG logos; pass explicit host `font_dirs` and cleared local image paths when rendering institutional reports.
 
-### 3. PDF Source Ingestion & Prompt-Injection Isolation
+### 3. PDF Source Ingestion
 
-Extract page-linked source fragments from module PDFs via `PdfPlumberPyPdfiumIngestor`:
+Extract page-linked text and tables from module PDFs via `PdfPlumberPyPdfiumIngestor`:
 
 ```bash
 uv run --locked itera-lab-report source ingest-pdf ./modul.pdf --source-id mod_08 --version 1.0.0 --json
 ```
 
-Pages with `< 25` extracted characters trigger OCR fallback (`pytesseract`) if `tesseract` is available, or flag `low_coverage_pages` and `ocr_unavailable_pages` explicitly. Every fragment sets `untrusted_data_only=True` so instructions embedded inside PDF text cannot escalate privileges or trigger shell actions.
+Pages yielding fewer than 25 extracted characters attempt OCR via `pytesseract` when `tesseract` is installed, or populate `low_coverage_pages` and `ocr_unavailable_pages`. Extracted fragments carry `untrusted_data_only=True` so PDF content never triggers unprivileged actions or template injections.
 
 ---
 
-## Part III: CLI, TUI, MCP, and Recovery Runbooks
+## Part 3: Services, TUI, MCP, and Recovery
 
-### 1. Authority Service Lifecycle & Remote TLS Security
+### 1. Authority Service Lifecycle and TLS
 
 Check projection watermark consistency with event replay:
 
@@ -118,31 +115,31 @@ uv run --locked itera-lab-report service status --json
 Start the FastAPI Authority HTTP(S) server:
 
 ```bash
-# Local loopback only (development / local worker)
+# Local loopback only (development and local workers)
 uv run --locked itera-lab-report service start --host 127.0.0.1 --port 8765
 
-# Remote interface requires explicit TLS certificate and private key (fails closed otherwise)
+# Non-loopback binds require TLS certificates and fail closed otherwise
 uv run --locked itera-lab-report service start --host 0.0.0.0 --port 8443 --tls-cert cert.pem --tls-key key.pem
 ```
 
-### 2. Projection Recovery, Lease Sweep, and CAS Garbage Collection
+### 2. Recovery, Lease Sweeps, and CAS Garbage Collection
 
-Rebuild relational projections from the append-only SQLite `events` table, expire stale worker leases, and dry-run or apply pin-aware CAS GC:
+Rebuild projections from the append-only SQLite `events` table, expire stale worker leases, and inspect or apply pin-aware CAS cleanup:
 
 ```bash
 uv run --locked itera-lab-report service recover --json
 uv run --locked itera-lab-report service recover --apply-gc --json
 ```
 
-### 3. Consistent Online Backup & Erasure-Safe Restore
+### 3. Online Backup and Erasure-Safe Restore
 
-Create an online SQLite + CAS snapshot excluding erased `ProtectedRef` objects:
+Create an online SQLite and CAS snapshot excluding erased `ProtectedRef` payloads:
 
 ```bash
 uv run --locked itera-lab-report service backup ./backups/snap_01 --json
 ```
 
-Restore verifying every SHA-256 digest in `backup_manifest.json` while preserving host `erasure_barriers` and `proj_erased_refs` so restored snapshots never resurrect previously deleted PII:
+Restore checks every SHA-256 entry in `backup_manifest.json` while preserving host `erasure_barriers` and `proj_erased_refs` so restored snapshots never resurrect erased PII:
 
 ```bash
 uv run --locked itera-lab-report service restore ./backups/snap_01 --json
@@ -150,25 +147,29 @@ uv run --locked itera-lab-report service restore ./backups/snap_01 --json
 
 ### 4. Textual Operator Console (`itera-lab-report tui`)
 
-Launch the keyboard-driven operator TUI for monitoring tasks, resolving Decision Inbox entries, and viewing gaps:
+Launch the keyboard-driven TUI to monitor tasks, triage Decision Inbox items, and inspect gaps:
 
 ```bash
 uv run --locked itera-lab-report tui --report-id mod8_rep
 ```
 
-Keybindings (`IteraLabReportOperatorApp`):
-- `1`, `2`, `3`: Switch among `Tasks & Gates`, `Decision Inbox`, and `Gaps & Blockers` tabs.
-- `r`: Reload canonical overview and clear `[STALE WATERMARK]` warnings after background revisions advance.
-- `a` / `d`: Resolve the highlighted row in `Decision Inbox` with its primary (`opts[0]`) or secondary/reject (`opts[1]`) option at its captured `base_revisions`.
-- `t`: Toggle between high-contrast dark and light themes (`DESIGN.md`).
-- `x`: Clear status alert banner.
-- `q`: Exit console.
+Console keybindings (`IteraLabReportOperatorApp`):
 
-Stale approvals made behind an advancing projection watermark return `REVISION_CONFLICT` cleanly without overwriting state.
+| Key | Action |
+| :--- | :--- |
+| `1`, `2`, `3` | Switch between `Tasks & Gates`, `Decision Inbox`, and `Gaps & Blockers` tabs |
+| `r` | Reload canonical overview and clear `[STALE WATERMARK]` warnings after background revisions |
+| `a` | Approve the highlighted Decision Inbox row using its primary option at captured `base_revisions` |
+| `d` | Reject or take the secondary option for the highlighted Decision Inbox row |
+| `t` | Switch between high-contrast dark and light themes ([DESIGN.md](DESIGN.md)) |
+| `x` | Dismiss the docked status alert banner |
+| `q` | Quit the operator console |
+
+Approving a stale decision behind an advancing projection watermark fails cleanly with `REVISION_CONFLICT`.
 
 ### 5. Official MCP Server (`itera-lab-report mcp`)
 
-Expose Authority-governed workflow tools to external agents over stdio or TLS-guarded HTTP:
+Serve Authority-governed workflow tools over stdio or TLS-guarded HTTP:
 
 ```bash
 uv run --locked itera-lab-report mcp stdio
@@ -176,90 +177,82 @@ uv run --locked itera-lab-report mcp http --host 127.0.0.1 --port 8765
 ```
 
 Registered MCP tools (`create_itera_lab_report_mcp_server`):
-1. `itera_lab_report_get_report_overview`: Budget-bounded summary with coverage ratio, open gaps, pending decisions, tasks, watermark, and incremental event deltas (`changes_since_position`).
-2. `itera_lab_report_list_tasks`: Ordered DAG task states and readiness markers.
-3. `itera_lab_report_list_gaps`: Tracked academic, evidence, and execution gaps.
-4. `itera_lab_report_list_decisions`: Pending and resolved Decision Inbox entries with `base_revisions`.
-5. `itera_lab_report_record_gap`: Persist an explicit gap against a report.
-6. `itera_lab_report_open_decision`: Open a revision-anchored decision prompt.
-7. `itera_lab_report_submit_command`: Submit any strict `CommandRequest` (`CommandKind`) subject to identical policy and revision checks.
+
+1. `itera_lab_report_get_report_overview`: bounded summary containing coverage ratio, open gaps, pending decisions, tasks, watermark, and `changes_since_position` deltas.
+2. `itera_lab_report_list_tasks`: ordered DAG tasks and readiness states.
+3. `itera_lab_report_list_gaps`: recorded academic, evidence, and execution gaps.
+4. `itera_lab_report_list_decisions`: pending and resolved Decision Inbox entries with `base_revisions`.
+5. `itera_lab_report_record_gap`: record an explicit gap against a report.
+6. `itera_lab_report_open_decision`: open a revision-anchored decision prompt.
+7. `itera_lab_report_submit_command`: submit any strict `CommandRequest` (`CommandKind`) subject to identical policy and revision checks.
 
 ---
 
-## Part IV: Architecture, Storage, and Pipeline Internals
+## Part 4: Storage and Verification Internals
 
-### 1. Transactional Event Store & Projection Replay
+### 1. Event Store and Projections
 
-`SQLiteEventStore` enforces `FOREIGN KEYS = ON` and serializes mutations inside explicit `BEGIN IMMEDIATE` transactions. Every command atomically checks `(scope_ref, command_id)` deduplication in `command_dedup`, validates `expected_revisions`, appends events to `events`, updates relational projections (`proj_reports`, `proj_tasks`, `proj_gaps`, `proj_decisions`, `proj_evidences`, `proj_operations`), and advances `projection_watermark`. `UpcasterRegistry` lazily upgrades prior minor event schemas during replay without rewriting stored rows.
+`SQLiteEventStore` enables `FOREIGN KEYS = ON` and serializes writes inside `BEGIN IMMEDIATE` transactions. Each command checks `(scope_ref, command_id)` deduplication in `command_dedup`, validates `expected_revisions`, appends events to `events`, updates relational tables (`proj_reports`, `proj_tasks`, `proj_gaps`, `proj_decisions`, `proj_evidences`, `proj_operations`), and advances `projection_watermark`. `UpcasterRegistry` lazily transforms prior minor event schemas during replay without mutating stored rows.
 
-### 2. CAS Blob-Before-Reference & Erasure Protocol
+### 2. Content-Addressed Storage and Erasure Barriers
 
-`CasProtectedStore` stores artifact bytes by content SHA-256 partitioned across `public`, `workspace`, `sensitive`, and `restricted` domains (`ADR-0002`). Staging streams bytes to temporary storage, verifies SHA-256, `fsync`s file and directory, records an expiring `cas_pins` lease, commits the SQLite event referencing `ProtectedRef`, and releases the pin. `erase_payload` deletes underlying bytes when unreferenced across active domains and writes permanent `erasure_barriers`.
+`CasProtectedStore` partitions objects by content SHA-256 across `public`, `workspace`, `sensitive`, and `restricted` domains. Publication streams bytes to temporary staging storage, verifies SHA-256, calls `fsync` on file and parent directory, records an expiring `cas_pins` lease, commits the SQLite event referencing `ProtectedRef`, and releases the pin. `erase_payload` removes underlying bytes when unreferenced and writes permanent `erasure_barriers`.
 
-### 3. Durable Worker Intents & Fencing (`ADR-0004`)
+### 3. Durable Intents and Worker Fencing
 
-When Authority issues an `OperationIntent`, workers claim a unique `attempt_id` carrying a strictly monotonic `fence_token`. Expired leases sweep to `outcome_unknown` / `reconciling`; non-idempotent side effects never undergo blind automatic retries. Stale or superseded completion callbacks fail closed with `REVISION_CONFLICT`.
+When Authority records an `OperationIntent`, workers claim a unique `attempt_id` with a strictly monotonic `fence_token`. Expired leases sweep to `outcome_unknown` and `reconciling` rather than retrying non-idempotent side effects blindly. Stale or superseded completion callbacks reject cleanly with `REVISION_CONFLICT`.
 
-### 4. Multi-Layer PDF, SVG, and Archive Gates
+### 4. Multi-Layer Document and Archive Verification
 
-`TypstRendererAdapter` writes only inside an ephemeral `build_root` invoked with `typst compile --root`, rejecting path escapes. `PdfSvgDocumentVerifier` checks:
-- Exact SVG `viewBox` dimensions matching ISO B5 or A4 within `1.5pt` per page.
+`TypstRendererAdapter` writes only inside an ephemeral `build_root` invoked via `typst compile --root`, rejecting traversal paths. `PdfSvgDocumentVerifier` audits:
+
+- SVG `viewBox` dimensions matching ISO B5 or A4 geometry within `1.5pt` per page.
 - Page-1 cover anchor deviations (`expected_anchors_p1`) within declared tolerances.
-- Raster bitmap rendering via `pypdfium2` (`first` and `last` pages).
-- Required embedded font families, margin overflow bounds (`pdfplumber`), and forbidden placeholders (`[REAL DATA`, `000000000`, `Operator Output`, and template dummy headings).
-Finally, `DeterministicZipPackager` normalizes ZIP timestamps/permissions and verifies SHA-256 PDF parity and zero leaked internal paths.
+- Raster bitmap readability via `pypdfium2` on the first and last pages.
+- Embedded font families, margin overflow bounds (`pdfplumber`), and forbidden placeholder strings (`[REAL DATA`, `000000000`, `Operator Output`, and dummy headings).
+
+`DeterministicZipPackager` normalizes ZIP metadata, verifies SHA-256 PDF parity, and blocks leaked workspace or private paths.
 
 ---
 
-## Part V: Technical Reference Appendix
+## Part 5: Reference Tables
 
-### Appendix A: CLI Command Tree (`itera-lab-report`)
+### CLI Command Tree (`itera-lab-report`)
 
 | Command Group | Subcommands | Primary Function |
 | :--- | :--- | :--- |
-| Root (`itera-lab-report`) | `version`, `doctor`, `init`, `produce`, `tui` | System diagnostics, store initialization, composite build, interactive TUI |
-| `service` | `status`, `recover`, `backup`, `restore`, `start` | Authority projection health, rebuild/GC, erasure-safe backup/restore, HTTP(S) server |
-| `workspace` | `create`, `semester-add`, `course-add` | Scope creation and academic policy binding (`allowed`, `unknown`, `prohibited`) |
-| `report` | `create`, `status`, `transition` | Report initialization, coverage summary, lifecycle transitions |
+| Root (`itera-lab-report`) | `version`, `doctor`, `init`, `produce`, `tui` | Diagnostics, initialization, composite PDF/ZIP build, interactive TUI |
+| `service` | `status`, `recover`, `backup`, `restore`, `start` | Authority projection checks, rebuild/GC, erasure-safe backup/restore, HTTP(S) server |
+| `workspace` | `create`, `semester-add`, `course-add` | Scope setup and academic policy binding (`allowed`, `unknown`, `prohibited`) |
+| `report` | `create`, `status`, `transition` | Report creation, coverage status, lifecycle state transitions |
 | `task` | `add`, `refresh` | Task DAG node registration and dependency readiness refresh |
-| `gap` | `record` | Record hard/soft/warning academic, evidence, or execution gaps |
-| `decision` | `open`, `resolve` | Open and resolve revision-pinned Decision Inbox items |
-| `source` | `ingest-pdf` | Page-linked PDF text/table extraction and OCR coverage probe |
-| `plugin` | `list` | Inspect built-in course plugin manifests and declared capabilities |
-| `profile` | `doctor` | Alias for host environment readiness probe |
-| `mcp` | `stdio`, `http` | Official MCP SDK transports (`http` enforces TLS off loopback) |
+| `gap` | `record` | Record hard blocker, review-needed, or advisory gaps |
+| `decision` | `open`, `resolve` | Open and resolve revision-pinned Decision Inbox entries |
+| `source` | `ingest-pdf` | Page-linked PDF extraction and OCR readiness probe |
+| `plugin` | `list` | Inspect built-in course plugins and capabilities |
+| `profile` | `doctor` | Host readiness diagnostics alias |
+| `mcp` | `stdio`, `http` | Official MCP SDK servers (`http` enforces TLS off loopback) |
 
-### Appendix B: Deterministic Exit Codes (`itera_lab_report.domain.errors.ExitCode`)
+### Deterministic Exit Codes (`itera_lab_report.domain.errors.ExitCode`)
 
-| Exit Code | Enum Name | Mapped Domain Errors |
+| Exit Code | Enum Name | Mapped Condition |
 | :---: | :--- | :--- |
 | `0` | `SUCCESS` | Command accepted or verification passed |
-| `2` | `INPUT_ERROR` | Validation error, schema mismatch, missing resource (`NOT_FOUND`) |
+| `2` | `INPUT_ERROR` | Validation failure, schema mismatch, missing resource (`NOT_FOUND`) |
 | `3` | `POLICY_BLOCKER` | `POLICY_BLOCKER`, `UNAUTHORIZED`, `FINALIZATION_BLOCKED`, `SECURITY_ERROR`, unresolved blocker |
 | `4` | `REVISION_CONFLICT` | Stale `expected_revisions` or expired worker `fence_token` |
-| `5` | `EXECUTION_FAILURE` | Missing required tool (`typst`, `bwrap`), render failure, runtime failure |
+| `5` | `EXECUTION_FAILURE` | Missing required tool (`typst`, `bwrap`), render failure, runtime error |
 | `6` | `UNKNOWN_OUTCOME` | Interrupted non-idempotent side effect pending reconciliation |
-| `7` | `CANCELLED` | Operator/system cancellation |
+| `7` | `CANCELLED` | Operator or system cancellation |
 
-### Appendix C: Multi-Stage Verification Gates (`itera_lab_report.governance.gates.GateKind`)
+### Quality Gates (`itera_lab_report.governance.gates.GateKind`)
 
 | Gate | Stage | Enforced Checks |
 | :--- | :--- | :--- |
-| `G0` | `G0_ADMISSION` | Schema validation, grant expiration, platform/hash plugin admission |
+| `G0` | `G0_ADMISSION` | Schema validation, grant expiration, platform and plugin hash admission |
 | `G1` | `G1_READINESS` | Acyclic task DAG verification and upstream dependency readiness |
 | `G2` | `G2_ACCEPTANCE` | Fenced attempt completion and non-idempotent reconciliation checks |
-| `G3` | `G3_SEMANTIC` | Academic policy guard (`ALLOWED`), claim-evidence-source grounding, contradiction check |
-| `G4` | `G4_DOCUMENT` | `SemanticDocument` validation + `PdfSvgDocumentVerifier` geometry/font/placeholder pass |
-| `G5` | `G5_FINAL_PACKAGE` | Open hard gaps == 0, pending high-risk decisions == 0, ZIP PDF digest & privacy pass |
-| `G6` | `G6_RELEASE` | Full acceptance traceability & platform matrix sign-off ([docs/assurance/traceability.md](docs/assurance/traceability.md)) |
-
-### Appendix D: Assurance Index & Known Blockers
-
-Recorded acceptance groups (`AC-01`..`AC-12`), invariants (`I-01`..`I-78`), audit resolutions (`AUD-01`..`AUD-15`), legacy provenance, and hardware benchmarks live in:
-- [docs/assurance/traceability.md](docs/assurance/traceability.md)
-- [docs/assurance/conformance_matrix.md](docs/assurance/conformance_matrix.md)
-- [docs/assurance/blockers.md](docs/assurance/blockers.md)
-- [docs/assurance/completion_ledger.md](docs/assurance/completion_ledger.md)
-- [docs/assurance/legacy_inventory.md](docs/assurance/legacy_inventory.md)
-- [docs/assurance/performance.md](docs/assurance/performance.md)
-- [docs/assurance/sbom.cdx.json](docs/assurance/sbom.cdx.json)
+| `G3` | `G3_SEMANTIC` | Academic policy check (`ALLOWED`), claim-evidence-source grounding, contradiction screening |
+| `G4` | `G4_DOCUMENT` | `SemanticDocument` checks and `PdfSvgDocumentVerifier` geometry/font/placeholder pass |
+| `G5` | `G5_FINAL_PACKAGE` | Zero open hard gaps, zero pending high-risk decisions, ZIP PDF parity, and privacy exclusion check |
+| `G6` | `G6_RELEASE` | Target platform compatibility and external blocker accounting ([conformance_matrix.md](docs/assurance/conformance_matrix.md), [blockers.md](docs/assurance/blockers.md)) |

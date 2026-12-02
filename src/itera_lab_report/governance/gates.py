@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 
 class GateKind(StrEnum):
-    """Multi-stage quality gates per LAPRAK_BLUEPRINT section 8.1."""
+    """Multi-stage admission, semantic, document, and release quality gates."""
 
     G0_ADMISSION = "G0"
     G1_READINESS = "G1"

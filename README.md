@@ -1,115 +1,27 @@
-<!-- @gov:README-HEADER -->
 # itera-lab-report
 
-> **Private, agentic laboratory report production system for Institut Teknologi Sumatera (ITERA) Informatics Engineering (`itera-lab-report` `0.1.0a1`, CPython 3.14).**
+Terminal-first Python 3.14 system for authoring, verifying, and packaging laboratory reports at Institut Teknologi Sumatera (ITERA) Informatics Engineering. One transactional Authority owns an append-only SQLite event log and domain-separated Content-Addressed Storage (`CAS`), while Typst templates (`b5.typ` and `a4.typ`), SVG/PDF verification gates, and Linux `bubblewrap` course plugins produce deterministic PDF and ZIP submissions across CLI, Textual TUI, MCP, and Python SDK interfaces.
 
----
+## Requirements
 
-<!-- @gov:README-SUMMARY -->
-## Overview
+- CPython `>=3.14,<3.15` and `uv >=0.13.9`
+- Typst `>=0.15.0` and SQLite `>=3.45.0`
+- Linux `bubblewrap` (`bwrap`) with `prlimit` for isolated plugin execution on `linux-x86_64` (unsupported OS isolators fail closed)
+- Optional host tools: OpenJDK `>=17` (`javac`/`java` for OOP code verification), `pdftotext`, and `tesseract` for scanned PDF OCR
 
-`itera-lab-report` (`itera_lab_report`) is a terminal-only Python 3.14 system implementing the clean-slate specification in [LAPRAK_BLUEPRINT.md](LAPRAK_BLUEPRINT.md). One writable Authority service owns an append-only SQLite event log (`BEGIN IMMEDIATE`) and domain-separated Content-Addressed Storage (`CAS`) with `ProtectedRef` payload separation and monotonic erasure barriers. All interfaces (Typer CLI, Textual operator console, official MCP stdio/HTTP server, typed Python SDK, and optional `pydantic-ai-slim` planning adapter) submit validated `CommandRequest` envelopes through the same Authority gateway. Document generation compiles strict Semantic IR (`SemanticDocument`) through isolated Typst templates (`b5.typ`, `a4.typ`), runs independent PDF/SVG geometry and placeholder verification (`PdfSvgDocumentVerifier`), and packs reproducible submission archives (`DeterministicZipPackager`) while stateless workers execute course plugins under fail-closed Linux `bubblewrap` confinement.
-
----
-
-<!-- @gov:README-PREREQ -->
-## Target Platforms
-
-Declared target combinations live in [profiles/target-matrix.toml](profiles/target-matrix.toml):
-
-- Linux `x86_64` is `VERIFIED` on Void Linux `6.18.62_1` with CPython `3.14.8` and `bubblewrap` `0.13.1` (`--unshare-all --cap-drop ALL --clearenv`).
-- Linux `aarch64`, macOS `x86_64`, macOS `arm64`, and Windows `x86_64` remain `BLOCKED` (`BLK-PLATFORM-MATRIX`) because Tier-2 OS isolation (Seatbelt / Job Object + AppContainer) fails closed without native CI runners.
-
-## Prerequisites
-
-- Python runtime & manager: CPython `>=3.14,<3.15` (verified `3.14.8`) and `uv` (`uv sync --locked --all-groups`).
-- Core render & storage tools: Typst `>= 0.15.0` (verified `0.15.1`) and SQLite `>= 3.45.0` (verified `3.53.4`).
-- Security & course runtimes: Linux `bubblewrap` (`bwrap`) with `prlimit` for isolated plugins; optional `javac`/`java` (OpenJDK `>= 17`) for OOP proofs, `pdftotext` for layout checks, `tesseract` for image-only PDF OCR (`BLK-OCR-TESSERACT`), and PlantUML (`asep render` / `render_diagrams`) for architecture SVGs.
-
----
-
-<!-- @gov:README-HIGHLIGHTS -->
-## Architecture Highlights
-
-- Single Transaction Authority: `AuthorityService` and `AuthorityRuntime` own all SQLite writes in `BEGIN IMMEDIATE` transactions with `(scope_ref, command_id)` deduplication, optimistic stream revisions, and fenced worker leases (`ADR-0001`, `ADR-0004`).
-- Pure Functional Domain Core: `itera_lab_report.domain` imports zero frameworks, SQLite, network clients, or filesystem IO, verified by four `import-linter` contracts and AST checks in [tests/contract/test_import_boundaries.py](tests/contract/test_import_boundaries.py).
-- Protected CAS & Erasure Barrier: sensitive payloads use blob-before-reference staging, SHA-256 verification, pin-aware garbage collection, and backup restore barriers preventing deleted PII resurrection (`ADR-0002`).
-- Multi-Layer Document & Archive Gates: `PdfSvgDocumentVerifier` audits page SVG `viewBox` dimensions, page-1 cover anchor alignment, font embedding, body margin overflow, and placeholder patterns independently of `typst` exit status before `DeterministicZipPackager` builds archives.
-- Course Plugin Roster: built-in manifests under `src/itera_lab_report/plugins/builtins/` cover `computer-networks` (B5, `ipaddress` VLSM/wildcard verification), `database` (B5, static SQL validation + `bwrap` SQLite execution), and `object-oriented-programming` (A4, `bwrap` `javac`/`java`, offline UML SVG, root `.java` ZIP packaging).
-
-<!-- @gov:README-LAYOUT -->
-### Workspace Layout
-
-```text
-.
-├── LAPRAK_BLUEPRINT.md                    # Normative product & architecture specification
-├── GEMINI_4_HYDROGEN_IMPLEMENTATION.md    # Milestone execution & verification directive
-├── DESIGN.md                              # Visual direction, palette contrast, and UI dials
-├── README.md                              # Project entrypoint, setup, gates, and governance map
-├── ARCHITECTURE.md                        # System topology, boundaries, and BCE lifelines
-├── MANUAL.md                              # Five-part Diátaxis operator & developer manual
-├── CONTRIBUTING.md                        # Environment setup, boundary rules, and quality gates
-├── SECURITY.md                            # Private vulnerability disclosure & SLA policy
-├── CHANGELOG.md                           # Release history and verified capabilities
-├── LICENSE                                # GNU Affero General Public License v3.0
-├── NOTICE                                 # Provenance, legacy exclusion rules, and licensing
-├── pyproject.toml                         # Build config, Ruff/BasedPyright/pytest/Import Linter rules
-├── uv.lock                                # Locked dependency graph
-├── profiles/                              # Host capability & cross-platform matrix manifests
-├── src/itera_lab_report/                  # Single Python package (`domain`, `contracts`, `ports`,
-│                                          # `application`, `governance`, `verification`, `adapters`,
-│                                          # `infrastructure`, `plugins`, `resources`, `services`, `interfaces`)
-├── tests/                                 # Stratified unit, property, contract, integration, fault,
-│                                          # conformance, e2e, and benchmark test suites
-├── anti-slop/                             # Antislop audit ledger and resolution reports
-└── docs/                                  # Sphinx API docs, runbooks, ADRs, PlantUML SVGs, assurance records
-```
-
-### Software Configuration Items (SCI) Traceability Matrix
-
-| Software Configuration Item | Scope | Primary Artifacts |
-| :--- | :--- | :--- |
-| Pure Core & Contracts | Immutable IDs, DAG, Semantic IR, reducers, upcasters, Pydantic DTOs | `src/itera_lab_report/domain/`, `src/itera_lab_report/contracts/`, `src/itera_lab_report/ports/` |
-| Authority, Gates & Verification | Single-authority coordinator, `G0`-`G6` gates, PDF/SVG verifier | `src/itera_lab_report/application/`, `src/itera_lab_report/governance/`, `src/itera_lab_report/verification/` |
-| Adapters & Services | SQLite/CAS, backup, PDF ingestor, Typst, PlantUML SVG, ZIP, HTTP/ASGI services | `src/itera_lab_report/adapters/`, `src/itera_lab_report/infrastructure/`, `src/itera_lab_report/services/` |
-| Course Plugins & Templates | CN/DB/OOP plugins, `bwrap` isolator, parameterized `b5.typ` & `a4.typ` | `src/itera_lab_report/plugins/`, `src/itera_lab_report/resources/templates/` |
-| Interfaces | Typer CLI, Textual TUI, official MCP server, typed SDK | `src/itera_lab_report/interfaces/{cli,tui,mcp,sdk}/` |
-| Assurance & Specs | ADRs, conformance ledger, SBOM, Sphinx API docs, PlantUML SVGs | `docs/{adr,api,assurance,diagrams,runbooks}/`, `tests/` |
-
----
-
-<!-- @lim:README-LIMITS -->
-## Known Limitations
-
-- `@lim:LIM-01` **External Course Material Blocked (`BLK-SOURCE-CN`, `BLK-SOURCE-DB`, `BLK-SOURCE-OOP`)**: Official course PDFs and instructor rubrics are excluded from distribution; course plugin conformance tests validate synthetic test-only fixtures until local official modules are supplied.
-- `@lim:LIM-02` **Proprietary Fonts & Institutional Logos Excluded (`BLK-ASSETS-FONTS`, `BLK-ASSETS-LOGOS`)**: Licensed fonts and ITERA/FTI/IF logos stay out of git and wheel distributions; configure explicit host font/asset paths locally when compiling institutional reports.
-- `@lim:LIM-03` **Multi-Platform Matrix Blocked (`BLK-PLATFORM-MATRIX`)**: Only `linux-x86_64` has been built and verified end-to-end; `linux-aarch64`, `macos-*`, and `windows-x86_64` fail closed for Tier-2 isolation without native runners.
-- `@lim:LIM-04` **Optional Host Tools (`BLK-OCR-TESSERACT`, `BLK-TOOLS-EXTERNAL`)**: OCR on scanned pages fails explicitly when `tesseract` is missing, and headless sessions without SecretService/KWallet (`fail.Keyring`) refuse plaintext secret storage (`BLK-KEYRING-HEADLESS`).
-- `@lim:LIM-05` **Human Academic Authority Non-Waivable**: `UNKNOWN` or `PROHIBITED` academic policy blocks `G3`/`G5` finalization, and LMS upload remains outside application scope.
-
----
-
-<!-- @gov:README-QUICKSTART -->
 ## Quick Start
 
-Default Git fetch upstream points to Codeberg, with GitHub synchronized as a mirror:
+Default Git fetch upstream points to Codeberg, with GitHub synchronized as a mirror.
 
 ```bash
-# 1. Clone repository (default upstream: Codeberg)
 git clone https://codeberg.org/civitas-project/itera-lab-report
 cd itera-lab-report
 
-# 2. Install locked runtime and development groups
 uv sync --locked --all-groups
-
-# 3. Verify host runtime, Typst, SQLite, and bubblewrap probes
 uv run --locked itera-lab-report version --json
 uv run --locked itera-lab-report doctor --json
 
-# 4. Initialize local SQLite + CAS authority workspace
 uv run --locked itera-lab-report init --workspace-id ws_main --json
-
-# 5. Run composite render -> verify -> ZIP pipeline with explicit student cover metadata
 uv run --locked itera-lab-report produce \
   --report-id demo_rep \
   --title "Laporan Praktikum" \
@@ -119,17 +31,59 @@ uv run --locked itera-lab-report produce \
   --json
 ```
 
-Expected output fields from `itera-lab-report produce --json`:
-```text
-{"page_count":3,"pdf_path":".../dist/demo_rep.pdf","pdf_sha256":"...","verified":true,"zip_path":".../dist/demo_rep.zip","zip_sha256":"..."}
+`itera-lab-report produce --json` prints the verified output paths and SHA-256 digests:
+
+```json
+{
+  "pdf_path": ".../dist/demo_rep.pdf",
+  "zip_path": ".../dist/demo_rep.zip",
+  "page_count": 3,
+  "verified": true,
+  "pdf_sha256": "...",
+  "zip_sha256": "..."
+}
 ```
 
----
+## Capabilities
 
-<!-- @gov:README-CONTRIB -->
-## Quality Gates
+- Single-authority persistence (`AuthorityService` and `AuthorityRuntime`) serializes writes inside `BEGIN IMMEDIATE` SQLite transactions with `(scope_ref, command_id)` deduplication, optimistic revision checks, and monotonically fenced worker leases.
+- Pure functional domain core (`itera_lab_report.domain`) isolates immutable IDs, scoped hierarchy aggregates (`Workspace`, `Semester`, `CourseInstance`, `Report`), acyclic task DAG invalidation, Semantic IR, event reducers, and schema upcasters from external framework and IO imports.
+- Protected storage (`CasProtectedStore`) enforces blob-before-reference staging, SHA-256 integrity, pin-aware garbage collection, and persistent erasure barriers so backup restores never resurrect erased sensitive data.
+- Independent verification (`PdfSvgDocumentVerifier`) checks rendered SVG `viewBox` dimensions, page-1 cover anchor alignment, font embedding, margin overflow bounds, and placeholder rules before `DeterministicZipPackager` builds archives.
+- Built-in course plugins under `src/itera_lab_report/plugins/builtins/` support `computer-networks` (ISO B5, `ipaddress` VLSM and OSPF wildcard verification), `database` (ISO B5, static SQL screening and sandboxed SQLite execution), and `object-oriented-programming` (ISO A4, sandboxed `javac`/`java` execution, offline UML SVG generation, and root `.java` packaging).
+- Multi-interface parity exposes identical revision-checked commands across the Typer CLI (`itera-lab-report`), keyboard-driven Textual operator console (`itera-lab-report tui`), official MCP stdio/HTTP server (`itera-lab-report mcp`), and typed Python SDK (`IteraLabReportClient`).
 
-Every change must exit `0` across all configured checks documented in [CONTRIBUTING.md](CONTRIBUTING.md):
+## Repository Layout
+
+```text
+.
+├── README.md                  # Project overview, quick start, and development checks
+├── ARCHITECTURE.md            # Hexagonal boundaries, physical topology, and ADRs
+├── MANUAL.md                  # Operator, course plugin, TUI, MCP, and recovery manual
+├── DESIGN.md                  # TUI, Sphinx HTML, and SVG diagram color/type tokens
+├── CONTRIBUTING.md            # Development environment, commit conventions, and checks
+├── SECURITY.md                # Supported versions, private disclosure, and trust boundaries
+├── CHANGELOG.md               # Release history
+├── LICENSE                    # GNU Affero General Public License v3.0
+├── NOTICE                     # Copyright owner attribution and excluded asset rules
+├── pyproject.toml             # Packaging (uv_build), Ruff, BasedPyright, Import Linter, pytest
+├── uv.lock                    # Locked Python dependency graph
+├── profiles/                  # Declared OS/ABI/isolation profiles and target matrix
+├── src/itera_lab_report/      # Installable Python package
+├── tests/                     # Unit, property, contract, integration, fault, conformance, e2e, benchmark suites
+└── docs/                      # Sphinx API/runbook docs, ADRs, PlantUML SVGs, compatibility matrices, SBOM
+```
+
+## Known Scope and Limitations
+
+- Linux `x86_64` with `bubblewrap` is built and verified end-to-end; `linux-aarch64`, `macos-x86_64`, `macos-arm64`, and `windows-x86_64` remain blocked for isolated Tier-2 execution without native platform runners.
+- Official course module PDFs, proprietary fonts, and ITERA/FTI/IF logo assets are excluded from git and distribution wheels; supply local font directories and cleared asset paths when rendering institutional submissions.
+- Scanned PDF OCR requires host `tesseract`, headless sessions lacking SecretService or KWallet refuse silent plaintext credential storage, and external simulator or institutional DBMS checks rely on authorized manual evidence.
+- Non-loopback Authority or MCP HTTP binds require explicit `--tls-cert` and `--tls-key` files and fail closed otherwise.
+
+## Development Checks
+
+Run the repository quality suite locally before committing:
 
 ```bash
 uv lock --check
@@ -141,49 +95,30 @@ uv run --locked lint-imports
 uv run --locked pytest
 uv run --locked sphinx-build -W -n -b html docs docs/_build
 uv run --locked pip-audit
-asep check
 uv build
 ```
 
----
-
-<!-- @gov:README-BENCH -->
-## Benchmarks
-
-<!-- @gov:BENCH-BASELINE -->
-Measured local hardware baseline recorded in [docs/assurance/performance.md](docs/assurance/performance.md) (`2026-12-02`, synthetic test-only fixtures):
-- Baseline Hardware: `Intel(R) Core(TM) i5-3320M CPU @ 2.60GHz` (dual-core 4-thread Ivy Bridge, no AVX2/FMA)
-- Operating Environment: Void Linux `6.18.62_1` (`x86_64`), CPython `3.14.8`, SQLite `3.53.4`, Typst `0.15.1`, `bubblewrap 0.13.1`
-
-| Workload | Rounds | Min (ms) | Median (ms) | Mean (ms) | Budget (ms) |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `revise` (selective DAG invalidation) | 5 | 3.6427 | 6.9889 | 6.5898 | <= 25.0 |
-| `resume` (worker crash reconciliation) | 3 | 44.1696 | 60.1740 | 57.7615 | <= 200.0 |
-| `parallel` (CN + DB `bwrap` plugins) | 3 | 73.2311 | 85.9617 | 85.3149 | <= 350.0 |
-| `ingest` (page-linked PDF extraction) | 5 | 343.9074 | 451.3659 | 425.2943 | <= 1,500.0 |
-| `rebuild` (offline hermetic Typst build) | 3 | 727.8841 | 740.3961 | 737.6262 | <= 2,000.0 |
-| `produce` (render + SVG/PDF verify + ZIP) | 3 | 965.5554 | 1,176.2489 | 1,153.7692 | <= 3,500.0 |
-
-Reproduce the benchmark suite locally:
+Run performance benchmarks separately:
 
 ```bash
 uv run --locked pytest tests/benchmark/test_m6_performance.py -v --benchmark-only
 ```
 
----
+## Documentation Index
 
-<!-- @gov:README-LEGAL -->
-## Governance
+| Document | Scope |
+| :--- | :--- |
+| [MANUAL.md](MANUAL.md) | Quickstart, course plugin workflows, TUI, MCP tools, CLI grammar, and recovery runbooks |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Hexagonal boundaries, module layout, diagram assets, ADRs, and invariants |
+| [DESIGN.md](DESIGN.md) | Visual tokens for TUI contrast themes, diagrams, and Sphinx styles |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Environment setup, branch/commit style, template invariants, and checks |
+| [SECURITY.md](SECURITY.md) | Supported versions, private vulnerability disclosure, and sandbox boundaries |
+| [CHANGELOG.md](CHANGELOG.md) | Release changelog |
+| [docs/assurance/conformance_matrix.md](docs/assurance/conformance_matrix.md) | Platform matrix and optional dependency extras |
+| [docs/assurance/blockers.md](docs/assurance/blockers.md) | External course material, font/logo, platform, and tool gaps |
+| [docs/assurance/performance.md](docs/assurance/performance.md) | Benchmark workloads, regression budgets, and measurement method |
+| [LICENSE](LICENSE) & [NOTICE](NOTICE) | GNU AGPL-3.0 terms, attribution, and distribution exclusions |
 
-| Governance Document | Traceability Tag | Scope |
-| :--- | :--- | :--- |
-| [DESIGN.md](DESIGN.md) | Visual Contract | High-contrast dark/light TUI palette, Sphinx CSS, diagram tokens, UI dials |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | `@gov:ARCH-OVERVIEW` | Hexagonal boundaries, physical topology, BCE sequences, and architectural invariants |
-| [MANUAL.md](MANUAL.md) | `@gov:MANUAL-HEADER` | Diátaxis operator, developer, MCP agent, and recovery manual |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | `@gov:CONTRIB-VERIFY` | Local verification gates, Typst invariants, and branch/commit conventions |
-| [SECURITY.md](SECURITY.md) | `@gov:SEC-SLA` | Private vulnerability reporting channels, response SLAs, and sandbox boundaries |
-| [CHANGELOG.md](CHANGELOG.md) | `@gov:GOV-RELEASE` | Semantic release notes and verified baseline records |
-| [LAPRAK_BLUEPRINT.md](LAPRAK_BLUEPRINT.md) | Normative Specification | 78 IDDE decisions, 15 audit defaults, invariants `I-01`..`I-78`, acceptance `AC-01`..`AC-12` |
-| [GEMINI_4_HYDROGEN_IMPLEMENTATION.md](GEMINI_4_HYDROGEN_IMPLEMENTATION.md) | Execution Directive | Milestone M0-M7 verification protocol and anti-drift constraints |
-| [docs/assurance/traceability.md](docs/assurance/traceability.md) | Assurance Matrix | Traceability across acceptance cases, ADRs, SBOM, and open blockers |
-| [LICENSE](LICENSE) & [NOTICE](NOTICE) | Legal Provenance | GNU Affero General Public License v3.0 (`AGPL-3.0-only`) obligations and exclusions |
+## License
+
+Copyright (c) 2026 Dzulkifli Anwar. Licensed under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See [LICENSE](LICENSE) and [NOTICE](NOTICE).

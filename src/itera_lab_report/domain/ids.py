@@ -28,7 +28,7 @@ def validate_opaque_id(value: str, *, field_name: str = "id") -> str:
 
 
 class ProtectionDomain(StrEnum):
-    """Data classification domains per LAPRAK_BLUEPRINT section 5.5."""
+    """Data classification domains for partitioned content-addressed storage."""
 
     PUBLIC = "public"
     WORKSPACE = "workspace"

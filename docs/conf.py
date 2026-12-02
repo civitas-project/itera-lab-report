@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 project = "itera-lab-report"
-copyright = "2026, Dzulkifli Anwar and ITERA Lab Report contributors (AGPL-3.0-only)"
+copyright = "2026, Dzulkifli Anwar (AGPL-3.0-only)"
 author = "Dzulkifli Anwar"
 release = "0.1.0a1"
 

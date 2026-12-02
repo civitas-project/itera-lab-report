@@ -102,7 +102,7 @@ class RiskTier(StrEnum):
 
 
 class InvalidationDimension(StrEnum):
-    """Typed dependency invalidation dimensions per LAPRAK_BLUEPRINT section 5.3."""
+    """Typed dependency invalidation dimensions for task DAG propagation."""
 
     SEMANTIC = "semantic"
     EVIDENCE = "evidence"
@@ -112,7 +112,7 @@ class InvalidationDimension(StrEnum):
 
 
 class GapSeverity(StrEnum):
-    """Gap classification per LAPRAK_BLUEPRINT section 5.3."""
+    """Severity tiers for recorded evidence and policy gaps."""
 
     HARD_BLOCKER = "hard_blocker"
     REVIEW_NEEDED = "review_needed"

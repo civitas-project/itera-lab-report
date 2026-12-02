@@ -1,53 +1,36 @@
-# Security Policy & Vulnerability Disclosure
+# Security Policy
 
-This policy defines supported versions, private Coordinated Vulnerability Disclosure (CVD) channels, response timelines, and enforced trust boundaries for `itera-lab-report`.
+This document describes supported releases, private vulnerability reporting, and the security boundaries enforced by `itera-lab-report`.
 
----
+## Supported Versions
 
-<!-- @gov:SEC-VERSIONS -->
-## 1. Supported Versions
-
-| Version Line | Status | Notes |
+| Version | Status | Notes |
 | :--- | :--- | :--- |
 | `0.1.0a1` (`0.1.x` alpha) | Supported (best-effort alpha) | Active pre-release verified on `linux-x86_64` |
-| Unreleased legacy Rust archives | Unsupported | Superseded by clean-slate Python 3.14 implementation |
+| Earlier pre-release snapshots | Unsupported | Upgrade to the current `0.1.x` release |
 
----
-
-<!-- @gov:SEC-REPORTING -->
-## 2. Reporting a Vulnerability
+## Reporting a Vulnerability
 
 > [!CAUTION]
-> **DO NOT report suspected security vulnerabilities through public GitHub issues, Codeberg issues, or public pull requests.** Public disclosure before remediation exposes operators and local workspaces to exploit vectors.
+> Do not open public GitHub issues, Codeberg issues, or pull requests for suspected security vulnerabilities. Public disclosure before a fix puts local student workspaces and host environments at risk.
 
-Report security findings privately through either a confidential GitHub Private Security Advisory at `https://github.com/civitas-project/itera-lab-report/security/advisories/new` or direct maintainer email to `dzulkiflianwar2@gmail.com`.
+Report vulnerabilities privately through GitHub Private Security Advisories at `https://github.com/civitas-project/itera-lab-report/security/advisories/new` or by email to `dzulkiflianwar2@gmail.com`.
 
-Include:
-1. Affected commit hash, Python runtime, OS/architecture profile, and active plugins.
+Reports are reviewed on a best-effort basis by the maintainer. To speed up triage, please include:
+
+1. Commit hash or package version, Python version, OS/architecture, and enabled plugins.
 2. Minimal reproduction steps or isolated proof-of-concept input.
-3. Security boundary affected (Authority auth, CAS isolation, erasure barrier, `bwrap` sandbox, Typst `--root` confinement, ZIP path/privacy checks, or log redaction) and impact assessment.
+3. Affected trust boundary (Authority authentication, CAS isolation, erasure barrier, `bubblewrap` confinement, Typst `--root` sandbox, ZIP privacy checks, or log redaction) and observed impact.
 
----
+## Security Boundaries
 
-<!-- @gov:SEC-SLA -->
-## 3. Response SLAs (CVSS v3.1)
+- Remote and HTTP/ASGI endpoints validate bearer tokens via `CredentialRegistry`, overriding client-supplied actor claims inside `AuthorityService`.
+- Binding the Authority HTTP server (`itera-lab-report service start`) or MCP HTTP server (`itera-lab-report mcp http`) to any non-loopback address without valid `--tls-cert` and `--tls-key` files raises `SECURITY_ERROR`.
+- `CasProtectedStore` isolates `sensitive` and `restricted` payloads under pin-aware garbage collection and persistent `erasure_barriers`, preventing backup restores from resurrecting previously erased PII.
+- Executable plugins run inside `bwrap --unshare-all --cap-drop ALL --new-session --die-with-parent --clearenv` with ephemeral `/tmp`, bounded writable work directories, and `RLIMIT` caps; missing `bwrap` or unsupported OS isolators fail closed.
+- `TypstRendererAdapter` compiles strictly within `--root` staging directories, escapes untrusted input strings, and rejects path traversal (`..` and absolute paths).
+- `DeterministicZipPackager` blocks path traversal entries and local sensitive files (`.itera-lab-report`, `profile.toml`, `.sqlite`, `.db`, `private_evidence`, `materials/`, `assurance/`).
 
-Maintainers follow this deterministic handling timeline for substantiated reports:
+## Out of Scope
 
-| Phase | Target Window | Deliverable |
-| :--- | :--- | :--- |
-| **Initial Triage** | `<= 24 Hours` | Written receipt confirmation and preliminary severity triage |
-| **Reproduction** | `<= 72 Hours` | Reproducible failure case verified inside isolated environment |
-| **Private Patch** | `<= 14 Days` | Fix verified against negative threat/security test suites |
-| **Public Disclosure** | `<= 30 Days` | Coordinated advisory release after patch publication |
-
----
-
-## 4. Security Architecture & Boundaries
-
-- Remote and HTTP/ASGI endpoints validate bearer tokens via `CredentialRegistry`, letting server-derived actor identities override unauthenticated client claims inside `AuthorityService`.
-- Binding Authority HTTP (`itera-lab-report service start`) or MCP HTTP (`itera-lab-report mcp http`) to any non-loopback address without valid `--tls-cert` and `--tls-key` raises `SECURITY_ERROR`.
-- `CasProtectedStore` isolates sensitive payloads under `sensitive` and `restricted` domains with pin-aware GC and persistent `erasure_barriers` so backup restores never resurrect deleted PII.
-- Executable plugins run inside `bwrap --unshare-all --cap-drop ALL --new-session --die-with-parent --clearenv` with ephemeral `/tmp`, bounded writable work directories, and `prlimit` caps; missing `bwrap` or unverified OS isolators fail closed.
-- `TypstRendererAdapter` restricts compilation with `--root`, escapes untrusted text/strings, and rejects path traversal (`..`, absolute paths), while `DeterministicZipPackager` blocks traversal entries and private files (`.itera-lab-report`, `profile.toml`, `.sqlite`, `.db`, `private_evidence`, `materials/`, `assurance/`).
-- Upstream OS kernels, Typst compiler binaries, OpenJDK, SQLite builds, third-party course PDFs, and external agent hosts remain outside this package's patching scope.
+Upstream operating system kernels, `typst` binaries, OpenJDK runtimes, SQLite libraries, external course PDFs, and third-party MCP host clients remain outside this repository's patching scope.

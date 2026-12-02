@@ -1,4 +1,4 @@
-"""Measured real hardware benchmark suite per LAPRAK_BLUEPRINT section 8.4 (M6)."""
+"""Benchmark suite covering ingest, invalidation, isolation, recovery, and packaging workflows."""
 
 from __future__ import annotations
 
