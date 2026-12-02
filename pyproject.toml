@@ -1,0 +1,235 @@
+[project]
+name = "laprak"
+version = "0.1.0a1"
+description = "Private agentic laboratory report production system for ITERA Informatics"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "Dzulkifli Anwar", email = "dzulkiflianwar2@gmail.com" },
+]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "defusedxml>=0.7.1",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "keyring>=25.5.0",
+    "mcp>=2.3.0",
+    "networkx>=3.7",
+    "opentelemetry-api>=1.29.0",
+    "opentelemetry-sdk>=1.29.0",
+    "pdfplumber>=0.11.11",
+    "pillow>=13.0.0",
+    "platformdirs>=4.14.9",
+    "pydantic>=2.14.4",
+    "pypdfium2>=5.15.2",
+    "rich>=15.0.0",
+    "structlog>=26.1.0",
+    "textual>=8.2.8",
+    "tomli-w>=1.2.0",
+    "typer>=0.29.3",
+    "uvicorn>=0.55.0",
+]
+
+[project.optional-dependencies]
+agent = ["pydantic-ai-slim>=2.77.0"]
+ocr = ["pytesseract>=0.3.13"]
+vision = ["opencv-python-headless>=5.1.0"]
+academic = [
+    "matplotlib>=3.10.0",
+    "numpy>=2.5.5",
+    "polars[rtcompat]>=1.20.0",
+    "pybtex>=0.26.1",
+    "scipy>=1.18.1",
+    "sympy>=1.14.0",
+]
+
+[project.scripts]
+laprak = "laprak.interfaces.cli.app:main"
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.40.2",
+    "coverage>=7.6.0",
+    "hypothesis>=6.124.0",
+    "import-linter>=2.17",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
+docs = [
+    "sphinx>=9.2.0",
+]
+assurance = [
+    "cyclonedx-bom>=5.0.0",
+    "memray>=1.21.0; sys_platform == 'linux'",
+    "mutmut>=3.9.0",
+    "pip-audit>=2.10.1",
+    "pytest-benchmark>=5.3.1",
+]
+packaging = [
+    "pyinstaller>=6.22.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "laprak"
+source-exclude = [
+    "private_evidence/**",
+    "docs/_build/**",
+    ".laprak/**",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "A",
+    "ARG",
+    "B",
+    "BLE",
+    "C4",
+    "DTZ",
+    "E",
+    "ERA",
+    "F",
+    "FBT",
+    "I",
+    "N",
+    "PIE",
+    "PT",
+    "RUF",
+    "S",
+    "SIM",
+    "SLF",
+    "TC",
+    "TRY",
+    "UP",
+    "W",
+]
+ignore = [
+    "TRY003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S603", "S607", "ARG001", "ARG002"]
+"docs/conf.py" = ["A001"]
+
+[tool.basedpyright]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+exclude = ["docs/_build", ".venv", "dist", "build"]
+reportMissingTypeStubs = false
+reportUnknownMemberType = "warning"
+reportUnknownVariableType = "warning"
+reportUnknownArgumentType = "warning"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: Pure unit and fast domain tests",
+    "property: Hypothesis property and stateful model tests",
+    "contract: Schema, API, and architectural boundary tests",
+    "integration: SQLite, CAS, PDF, and Typst integration tests",
+    "fault: Crash, partition, lease, and recovery fault tests",
+    "conformance: Course plugin, layout, and target conformance tests",
+    "e2e: End-to-end terminal, MCP, and workflow tests",
+    "benchmark: Performance measurement tests",
+]
+
+[tool.coverage.run]
+source = ["src/laprak"]
+branch = true
+
+[tool.importlinter]
+root_package = "laprak"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain must stay pure (no framework, persistence, network, or outer-layer imports)"
+type = "forbidden"
+source_modules = ["laprak.domain"]
+forbidden_modules = [
+    "laprak.contracts",
+    "laprak.ports",
+    "laprak.application",
+    "laprak.governance",
+    "laprak.verification",
+    "laprak.adapters",
+    "laprak.infrastructure",
+    "laprak.interfaces",
+    "pydantic",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "typer",
+    "textual",
+    "rich",
+    "mcp",
+    "sqlite3",
+    "pdfplumber",
+    "pypdfium2",
+    "PIL",
+    "networkx",
+    "structlog",
+    "opentelemetry",
+    "platformdirs",
+    "keyring",
+    "pydantic_ai",
+    "subprocess",
+]
+
+[[tool.importlinter.contracts]]
+name = "Ports and contracts must not import governance, verification, adapters, infrastructure, or interfaces"
+type = "forbidden"
+source_modules = ["laprak.ports", "laprak.contracts"]
+forbidden_modules = [
+    "laprak.governance",
+    "laprak.verification",
+    "laprak.adapters",
+    "laprak.infrastructure",
+    "laprak.interfaces",
+]
+
+[[tool.importlinter.contracts]]
+name = "Application and governance must not import adapters, infrastructure, interfaces, or sqlite3"
+type = "forbidden"
+source_modules = ["laprak.application", "laprak.governance"]
+forbidden_modules = [
+    "laprak.adapters",
+    "laprak.infrastructure",
+    "laprak.interfaces",
+    "sqlite3",
+    "fastapi",
+    "typer",
+    "textual",
+    "mcp",
+]
+
+[[tool.importlinter.contracts]]
+name = "Interfaces must not directly import adapters or sqlite3"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = ["laprak.interfaces"]
+forbidden_modules = [
+    "laprak.adapters",
+    "sqlite3",
+]
+
+[tool.mutmut]
+source_paths = ["src/laprak"]
+only_mutate = ["src/laprak/domain/dag.py", "src/laprak/domain/scopes.py"]
+pytest_add_cli_args_test_selection = ["tests/unit", "tests/property"]
+also_copy = ["profiles", "docs/adr", "LICENSE", "NOTICE", "README.md"]
+mutants_dir = "/tmp/laprak_mutants"

@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+profile_id = "linux-x86_64-local"
+os = "linux"
+arch = "x86_64"
+python_target = "3.14"
+
+[tools]
+typst_min_version = "0.15.0"
+sqlite_min_version = "3.45.0"
+
+[isolation]
+tier2_backend = "bubblewrap"
+fail_closed = true
+
+[credentials]
+require_keyring_or_explicit_scoped_source = true
+allow_insecure_plaintext_fallback = false
+
+[fonts]
+bundle_proprietary_fonts = false
+allow_local_user_font_dirs = true

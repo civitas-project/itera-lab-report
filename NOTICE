@@ -1,0 +1,22 @@
+NOTICE
+======
+
+LAPRAK - Private Agentic Lab Report Production System for ITERA Informatics
+Copyright (c) 2026 Dzulkifli Anwar and ITERA Lab Report Template contributors
+
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only).
+See LICENSE for the full license text.
+
+Provenance & Legacy Obligations:
+- Clean-slate Python 3.14 implementation conforming to LAPRAK_BLUEPRINT.md.
+- Layout design specifications and course metadata derived from Template-Laprak.zip
+  (SHA-256: ee9e52914568f751ce15de02ca89e829145bb98389d58a82c4df0ae04b32b5e5),
+  originally licensed under AGPL-3.0.
+- Excluded from distribution and test fixtures:
+  * Legacy personal profile data (profile.toml, personal data/*.typ)
+  * Legacy sample report screenshots and personal PDF reports
+  * Proprietary fonts (Arial, Garamond, Bernard MT Condensed, Cambria, Times New Roman)
+  * Unverified institutional logo assets pending redistribution clearance
+
+Third-party Python dependencies are governed by their respective licenses as recorded
+in uv.lock and generated CycloneDX SBOM manifests.

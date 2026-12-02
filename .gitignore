@@ -1,0 +1,33 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv/
+.uv-cache/
+
+# Build, test, and assurance runtime artifacts
+docs/_build/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.benchmarks/
+.spec-engine/
+.coverage
+coverage.xml
+htmlcov/
+mutants/
+
+# Local runtime state & private evidence (never commit sensitive data)
+.laprak/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+private_evidence/
+profile.toml
