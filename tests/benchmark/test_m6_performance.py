@@ -7,14 +7,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from laprak.adapters.packaging import DeterministicZipPackager
-from laprak.adapters.pdf import PdfPlumberPyPdfiumIngestor
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.adapters.rendering import TypstRendererAdapter
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.domain import AcademicPolicyStatus, CommandKind, ProtectionDomain, RiskTier
-from laprak.domain.ir import (
+from itera_lab_report.adapters.packaging import DeterministicZipPackager
+from itera_lab_report.adapters.pdf import PdfPlumberPyPdfiumIngestor
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.adapters.rendering import TypstRendererAdapter
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.domain import AcademicPolicyStatus, CommandKind, ProtectionDomain, RiskTier
+from itera_lab_report.domain.ir import (
     DocumentMetadata,
     ParagraphNode,
     SectionNode,
@@ -23,14 +23,14 @@ from laprak.domain.ir import (
     TextRun,
     compose_template_config,
 )
-from laprak.infrastructure.clock import ManualClock, UuidIdGenerator
-from laprak.plugins import BubblewrapSandboxRunner, PluginRegistry
-from laprak.plugins.builtins import (
+from itera_lab_report.infrastructure.clock import ManualClock, UuidIdGenerator
+from itera_lab_report.plugins import BubblewrapSandboxRunner, PluginRegistry
+from itera_lab_report.plugins.builtins import (
     CN_PLUGIN_ID,
     DB_PLUGIN_ID,
     register_builtin_plugins,
 )
-from laprak.verification import PdfSvgDocumentVerifier
+from itera_lab_report.verification import PdfSvgDocumentVerifier
 
 if TYPE_CHECKING:
     from pathlib import Path

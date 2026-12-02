@@ -7,8 +7,8 @@ Status values: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_UNVERIFIED`, `VERIFIED
 
 | Case ID | Group | Description & Independent Oracle | IDDE IDs | Invariants | AUD IDs | Target Milestone | Status |
 |---|---|---|---|---|---|---|---|
-| `AC-01.T01` | AC-01 | Single `laprak` package installs cleanly under `uv_build` on CPython 3.14; CLI `version` & `doctor --json` execute real probes | 1.6, 5.1(S), 5.3, 5.11 | I-05, I-33, I-67 | AUD-02 | M0 | `VERIFIED` |
-| `AC-01.T02` | AC-01 | Pure `laprak.domain` imports zero framework/persistence/network/LLM/IO modules (AST + Import Linter) | 5.4, 4.1, 3.1 | I-13, I-23, I-34, I-35 | AUD-02 | M0/M1 | `VERIFIED` |
+| `AC-01.T01` | AC-01 | Single `itera-lab-report` (`itera_lab_report`) package installs cleanly under `uv_build` on CPython 3.14; CLI `version` & `doctor --json` execute real probes | 1.6, 5.1(S), 5.3, 5.11 | I-05, I-33, I-67 | AUD-02 | M0 | `VERIFIED` |
+| `AC-01.T02` | AC-01 | Pure `itera_lab_report.domain` imports zero framework/persistence/network/LLM/IO modules (AST + Import Linter) | 5.4, 4.1, 3.1 | I-13, I-23, I-34, I-35 | AUD-02 | M0/M1 | `VERIFIED` |
 | `AC-01.T03` | AC-01 | Terminal-only architecture: no GUI/web frontend, no Rust compat layer, minimal 2-role topology | 1.1-1.5, 5.2, 6.6, 8.1-8.2 | I-01, I-04, I-42, I-48, I-66 | AUD-09, AUD-13 | M0/M4 | `VERIFIED` |
 | `AC-01.T04` | AC-01 | External contracts strict Pydantic (`extra="forbid"`, explicit versions) | 5.9 | I-40 | AUD-10 | M0/M1 | `VERIFIED` |
 | `AC-02.T01` | AC-02 | Hierarchical workspace isolation (`Workspace -> Semester -> CourseInstance -> Report`) | 2.1 | I-06 | AUD-01 | M1 | `VERIFIED` |
@@ -84,7 +84,7 @@ Status values: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_UNVERIFIED`, `VERIFIED
 | AUD ID | ADR / Mechanism | Primary Case(s) |
 |---|---|---|
 | `AUD-01` | `ADR-0001` (Single writable authority, `BEGIN IMMEDIATE`) | `AC-02.T01`, `AC-02.T04`, `AC-04.T01`, `AC-05.T03`, `AC-10.T04` |
-| `AUD-02` | `ADR-0001` (Single `laprak` package, role entrypoints) | `AC-01.T01`, `AC-01.T02`, `AC-05.T03`, `AC-10.T01` |
+| `AUD-02` | `ADR-0001` (Single `itera_lab_report` package, role entrypoints) | `AC-01.T01`, `AC-01.T02`, `AC-05.T03`, `AC-10.T01` |
 | `AUD-03` | `ADR-0005` (Profile-scoped hermeticity, CPython 3.14) | `AC-06.T02`, `AC-06.T03`, `AC-11.T02` |
 | `AUD-04` | `ADR-0002` (Protected payload separation, erasure barrier) | `AC-03.T03`, `AC-04.T04`, `AC-07.T03`, `AC-09.T01`, `AC-09.T02`, `AC-09.T03`, `AC-11.T01` |
 | `AUD-05` | `ADR-0003` (Tiered fail-closed isolation via Linux `bwrap`) | `AC-08.T01`, `AC-08.T02`, `AC-09.T01` |

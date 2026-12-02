@@ -4,10 +4,8 @@ PlantUML source diagrams in `docs/diagrams/*.puml` compile deterministically to 
 
 ## Inventory
 
-- `laprak_architecture_overview.puml` (`rendered/laprak_architecture_overview.svg`)<br>
-  Hexagonal layer dependencies matching `[tool.importlinter.contracts]` in `pyproject.toml`.
-- `laprak_authority_worker_bce.puml` (`rendered/laprak_authority_worker_bce.svg`)<br>
-  Boundary-Control-Entity sequence diagram covering command admission, SQLite `BEGIN IMMEDIATE` persistence, fenced worker leases, isolated bubblewrap/Typst execution, and independent verification.
+- `architecture_overview.puml` (`rendered/architecture_overview.svg`): Hexagonal layer dependencies matching `[tool.importlinter.contracts]` in `pyproject.toml`.
+- `authority_worker_bce.puml` (`rendered/authority_worker_bce.svg`): Boundary-Control-Entity sequence diagram covering command admission, SQLite `BEGIN IMMEDIATE` persistence, fenced worker leases, isolated bubblewrap/Typst execution, and independent verification.
 
 ## Rules
 

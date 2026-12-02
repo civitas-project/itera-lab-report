@@ -4,92 +4,92 @@ Public API Reference
 Core Domain & Contracts
 -----------------------
 
-.. automodule:: laprak
+.. automodule:: itera_lab_report
    :members:
 
-.. automodule:: laprak.domain.ir
+.. automodule:: itera_lab_report.domain.ir
    :members:
 
-.. automodule:: laprak.domain.knowledge
+.. automodule:: itera_lab_report.domain.knowledge
    :members:
 
-.. automodule:: laprak.domain.state
+.. automodule:: itera_lab_report.domain.state
    :members:
 
-.. automodule:: laprak.domain.upcasters
+.. automodule:: itera_lab_report.domain.upcasters
    :members:
 
-.. automodule:: laprak.contracts.diagnostics
+.. automodule:: itera_lab_report.contracts.diagnostics
    :members:
 
-.. automodule:: laprak.contracts.envelopes
+.. automodule:: itera_lab_report.contracts.envelopes
    :members:
 
-.. automodule:: laprak.contracts.worker
+.. automodule:: itera_lab_report.contracts.worker
    :members:
 
 Application, Governance & Verification
 --------------------------------------
 
-.. automodule:: laprak.application.system
+.. automodule:: itera_lab_report.application.system
    :members:
 
-.. automodule:: laprak.application.authority_service
+.. automodule:: itera_lab_report.application.authority_service
    :members:
 
-.. automodule:: laprak.governance.gates
+.. automodule:: itera_lab_report.governance.gates
    :members:
 
-.. automodule:: laprak.verification.document_verifier
+.. automodule:: itera_lab_report.verification.document_verifier
    :members:
 
 Ports & Infrastructure
 ----------------------
 
-.. automodule:: laprak.ports.clock
+.. automodule:: itera_lab_report.ports.clock
    :members:
 
-.. automodule:: laprak.ports.diagnostics
+.. automodule:: itera_lab_report.ports.diagnostics
    :members:
 
-.. automodule:: laprak.ports.store
+.. automodule:: itera_lab_report.ports.store
    :members:
 
-.. automodule:: laprak.ports.pipeline
+.. automodule:: itera_lab_report.ports.pipeline
    :members:
 
-.. automodule:: laprak.ports.isolation
+.. automodule:: itera_lab_report.ports.isolation
    :members:
 
-.. automodule:: laprak.ports.transport
+.. automodule:: itera_lab_report.ports.transport
    :members:
 
-.. automodule:: laprak.infrastructure.observability
+.. automodule:: itera_lab_report.infrastructure.observability
    :members:
 
-.. automodule:: laprak.infrastructure.host_inspect
+.. automodule:: itera_lab_report.infrastructure.host_inspect
    :members:
 
-.. automodule:: laprak.infrastructure.bootstrap
+.. automodule:: itera_lab_report.infrastructure.bootstrap
    :members:
 
 Plugins, Services & SDK
 -----------------------
 
-.. automodule:: laprak.plugins.registry
+.. automodule:: itera_lab_report.plugins.registry
    :members:
 
-.. automodule:: laprak.plugins.isolation
+.. automodule:: itera_lab_report.plugins.isolation
    :members:
 
-.. automodule:: laprak.plugins.builtins
+.. automodule:: itera_lab_report.plugins.builtins
    :members:
 
-.. automodule:: laprak.services.authority.app
+.. automodule:: itera_lab_report.services.authority.app
    :members:
 
-.. automodule:: laprak.services.worker.runner
+.. automodule:: itera_lab_report.services.worker.runner
    :members:
 
-.. automodule:: laprak.interfaces.sdk.client
+.. automodule:: itera_lab_report.interfaces.sdk.client
    :members:

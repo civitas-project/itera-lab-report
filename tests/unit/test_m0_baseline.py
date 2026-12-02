@@ -1,4 +1,4 @@
-"""M0 baseline smoke and contract tests for LAPRAK CLI and diagnostics."""
+"""M0 baseline smoke and contract tests for ITERA Lab Report CLI and diagnostics."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ import sqlite3
 import pytest
 from typer.testing import CliRunner
 
-from laprak import PACKAGE_NAME, __version__
-from laprak.application.system import collect_doctor_report
-from laprak.contracts.diagnostics import CheckStatus, DoctorProbeResult, VersionReport
-from laprak.interfaces.cli.app import app
+from itera_lab_report import PACKAGE_NAME, __version__
+from itera_lab_report.application.system import collect_doctor_report
+from itera_lab_report.contracts.diagnostics import CheckStatus, DoctorProbeResult, VersionReport
+from itera_lab_report.interfaces.cli.app import app
 
 runner = CliRunner()
 
@@ -53,7 +53,7 @@ def test_version_cli_json_is_valid() -> None:
     result = runner.invoke(app, ["version", "--json"])
     assert result.exit_code == 0, result.stdout
     payload = json.loads(result.stdout)
-    assert payload["package"] == "laprak"
+    assert payload["package"] == "itera-lab-report"
     assert payload["version"] == __version__
     assert payload["python_version"].startswith("3.14.")
 

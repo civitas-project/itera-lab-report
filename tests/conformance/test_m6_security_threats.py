@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from laprak.adapters.diagrams import PlantUmlSvgAdapter
-from laprak.adapters.packaging import DeterministicZipPackager
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.domain import AcademicPolicyStatus, CommandKind, DomainError, ProtectionDomain
-from laprak.infrastructure.clock import ManualClock, UuidIdGenerator
-from laprak.infrastructure.observability import correlated_span, get_logger
+from itera_lab_report.adapters.diagrams import PlantUmlSvgAdapter
+from itera_lab_report.adapters.packaging import DeterministicZipPackager
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.domain import AcademicPolicyStatus, CommandKind, DomainError, ProtectionDomain
+from itera_lab_report.infrastructure.clock import ManualClock, UuidIdGenerator
+from itera_lab_report.infrastructure.observability import correlated_span, get_logger
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,9 +33,9 @@ def test_threat_model_no_plaintext_secrets_or_nim_in_sqlite_events_or_logs(
 
     sensitive_nim = "123140999"
     sensitive_name = "Mahasiswa_Rahasia_Fixture"
-    sensitive_tok = "laprak_tok_DO_NOT_LOG_OR_PERSIST"
+    sensitive_tok = "itera_lab_report_tok_DO_NOT_LOG_OR_PERSIST"
 
-    # Attempting to sneak sensitive raw fields into any event payload MUST be rejected fail-closed
+    # Direct PII fields inside event payloads must reject fail-closed.
     for bad_key, bad_val in [
         ("nim", sensitive_nim),
         ("student_name", sensitive_name),
@@ -89,7 +89,7 @@ def test_threat_model_no_plaintext_secrets_or_nim_in_sqlite_events_or_logs(
         == ResultStatus.ACCEPTED
     )
 
-    log = get_logger("laprak.security.audit")
+    log = get_logger("itera_lab_report.security.audit")
     with correlated_span("sec.audit", correlation_id="corr_sec", actor_ref="human_1"):
         log.info(
             "audit.check",
@@ -133,7 +133,7 @@ def test_threat_model_zip_traversal_private_patterns_and_plantuml_include_blocke
 
     for leaked_name in (
         "assurance/ledger.md",
-        ".laprak/state.json",
+        ".itera-lab-report/state.json",
         "materials/module.pdf",
         "x.sqlite3",
     ):

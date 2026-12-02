@@ -1,6 +1,6 @@
 # Security Policy & Vulnerability Disclosure
 
-This policy defines supported versions, private Coordinated Vulnerability Disclosure (CVD) channels, response timelines, and enforced trust boundaries for `laprak` (`itera-lab-report`).
+This policy defines supported versions, private Coordinated Vulnerability Disclosure (CVD) channels, response timelines, and enforced trust boundaries for `itera-lab-report`.
 
 ---
 
@@ -20,12 +20,7 @@ This policy defines supported versions, private Coordinated Vulnerability Disclo
 > [!CAUTION]
 > **DO NOT report suspected security vulnerabilities through public GitHub issues, Codeberg issues, or public pull requests.** Public disclosure before remediation exposes operators and local workspaces to exploit vectors.
 
-Report security findings privately using one of these channels:
-
-- **GitHub Private Security Advisory**<br>
-  Open a confidential draft advisory at `https://github.com/civitas-project/itera-lab-report/security/advisories/new`.
-- **Direct Maintainer Email**<br>
-  Send details to `dzulkiflianwar2@gmail.com`.
+Report security findings privately through either a confidential GitHub Private Security Advisory at `https://github.com/civitas-project/itera-lab-report/security/advisories/new` or direct maintainer email to `dzulkiflianwar2@gmail.com`.
 
 Include:
 1. Affected commit hash, Python runtime, OS/architecture profile, and active plugins.
@@ -50,15 +45,9 @@ Maintainers follow this deterministic handling timeline for substantiated report
 
 ## 4. Security Architecture & Boundaries
 
-- **Single-Authority State & Bearer Authentication**<br>
-  Remote and HTTP/ASGI endpoints require bearer token validation (`CredentialRegistry`); server-side actor identity overrides unauthenticated client claims (`AuthorityService`).
-- **Non-Loopback TLS Fail-Closed**<br>
-  Binding Authority HTTP (`laprak service start`) or MCP HTTP (`laprak mcp http`) to any non-loopback address without valid `--tls-cert` and `--tls-key` raises `SECURITY_ERROR`.
-- **CAS `ProtectedRef` & Erasure Barriers**<br>
-  Sensitive payloads reside under restricted CAS partitions (`sensitive`, `restricted`) with pin-aware GC and persistent `erasure_barriers` ensuring backup restores never resurrect deleted PII.
-- **Tier-2 Linux Bubblewrap Confinement**<br>
-  Executable plugins run under `bwrap --unshare-all --cap-drop ALL --new-session --die-with-parent --clearenv` with ephemeral `/tmp`, bounded writable work directory, and `prlimit` caps. Missing `bwrap` or unverified OS isolators fail closed.
-- **Typst & Path Traversal Hardening**<br>
-  `TypstRendererAdapter` restricts compilation with `--root`, escapes untrusted text/strings, and blocks path traversal (`..`, absolute paths). `DeterministicZipPackager` blocks traversal entries and private files (`.laprak`, `profile.toml`, `.sqlite`, `.db`, `private_evidence`, `materials/`, `assurance/`).
-- **Out-of-Scope Components**<br>
-  Upstream OS kernels, Typst compiler binaries, OpenJDK, SQLite library builds, third-party course PDFs, and external agent host applications fall outside this package's patching authority.
+- Remote and HTTP/ASGI endpoints validate bearer tokens via `CredentialRegistry`, letting server-derived actor identities override unauthenticated client claims inside `AuthorityService`.
+- Binding Authority HTTP (`itera-lab-report service start`) or MCP HTTP (`itera-lab-report mcp http`) to any non-loopback address without valid `--tls-cert` and `--tls-key` raises `SECURITY_ERROR`.
+- `CasProtectedStore` isolates sensitive payloads under `sensitive` and `restricted` domains with pin-aware GC and persistent `erasure_barriers` so backup restores never resurrect deleted PII.
+- Executable plugins run inside `bwrap --unshare-all --cap-drop ALL --new-session --die-with-parent --clearenv` with ephemeral `/tmp`, bounded writable work directories, and `prlimit` caps; missing `bwrap` or unverified OS isolators fail closed.
+- `TypstRendererAdapter` restricts compilation with `--root`, escapes untrusted text/strings, and rejects path traversal (`..`, absolute paths), while `DeterministicZipPackager` blocks traversal entries and private files (`.itera-lab-report`, `profile.toml`, `.sqlite`, `.db`, `private_evidence`, `materials/`, `assurance/`).
+- Upstream OS kernels, Typst compiler binaries, OpenJDK, SQLite builds, third-party course PDFs, and external agent hosts remain outside this package's patching scope.

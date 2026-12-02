@@ -9,15 +9,15 @@ from typing import TYPE_CHECKING
 import pytest
 from typer.testing import CliRunner
 
-from laprak.adapters.persistence import (
+from itera_lab_report.adapters.persistence import (
     CasProtectedStore,
     SQLiteEventStore,
     create_consistent_backup,
     restore_backup_with_erasure_barrier,
 )
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.domain import (
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.domain import (
     AcademicPolicyStatus,
     CommandKind,
     DomainError,
@@ -28,8 +28,8 @@ from laprak.domain import (
     SchemaVersion,
     UpcasterRegistry,
 )
-from laprak.infrastructure.clock import ManualClock, UuidIdGenerator
-from laprak.interfaces.cli.app import app as cli_app
+from itera_lab_report.infrastructure.clock import ManualClock, UuidIdGenerator
+from itera_lab_report.interfaces.cli.app import app as cli_app
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -192,7 +192,7 @@ def test_backup_restore_enforces_erasure_barrier_against_older_backup(tmp_path: 
         == ResultStatus.ACCEPTED
     )
 
-    # 1. Create consistent online backup BEFORE erasing pii_blob!
+    # Capture backup snapshot before erasing pii_blob so restore barrier must block resurrection.
     bkp_cli = runner.invoke(
         cli_app,
         ["service", "backup", str(backup_dir), "--data-dir", str(data_dir), "--json"],
@@ -201,7 +201,6 @@ def test_backup_restore_enforces_erasure_barrier_against_older_backup(tmp_path: 
     bkp_json = json.loads(bkp_cli.stdout)
     assert len(bkp_json["cas_blobs"]) == 2
 
-    # 2. Operator erases pii_blob AFTER backup was taken!
     svc.erase_protected_ref(pii_blob.protected_ref)
     assert (
         svc.submit_command(
@@ -218,7 +217,7 @@ def test_backup_restore_enforces_erasure_barrier_against_older_backup(tmp_path: 
         == ResultStatus.ACCEPTED
     )
 
-    # 3. Restore from OLDER backup -> erasure barrier MUST prevent resurrection of pii_blob!
+    # Restoring the pre-erasure backup must preserve the host erasure barrier.
     rst_cli = runner.invoke(
         cli_app,
         ["service", "restore", str(backup_dir), "--data-dir", str(data_dir), "--json"],
@@ -229,9 +228,7 @@ def test_backup_restore_enforces_erasure_barrier_against_older_backup(tmp_path: 
     assert pii_blob.protected_ref.ref_id in rst_json["suppressed_erased_refs"]
 
     restored_cas = CasProtectedStore(cas_root, db_path)
-    # Non-erased blob restored cleanly
     assert restored_cas.read_bytes(keep_blob.protected_ref) == b"NON_PII_LAB_CONFIG=1"
-    # Erased PII blob MUST NOT be readable!
     with pytest.raises(DomainError) as gone_exc:
         restored_cas.read_bytes(pii_blob.protected_ref)
     assert gone_exc.value.code == "BLOB_ERASED"

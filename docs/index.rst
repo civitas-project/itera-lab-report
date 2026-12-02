@@ -1,5 +1,5 @@
-LAPRAK Documentation
-====================
+itera-lab-report Documentation
+==============================
 
 Private, agentic laboratory report production system for ITERA Informatics.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `laprak` (`itera-lab-report`) are recorded in this file in Keep a Changelog v1.1.0 format.
+This changelog tracks notable releases and verified capabilities of `itera-lab-report` in Keep a Changelog v1.1.0 format.
 
 ---
 
@@ -9,22 +9,16 @@ All notable changes to `laprak` (`itera-lab-report`) are recorded in this file i
 
 ### Added
 
-- **Pure Domain Core & Event-Sourced Authority (`ADR-0001`, `ADR-0004`)**<br>
-  Implemented immutable domain models (`Workspace -> Semester -> CourseInstance -> Report`), acyclic task DAG invalidation (`dag.py`), deterministic knowledge/grounding evaluators, strict `SemanticDocument` IR (`ir.py`), event reducers, and multi-hop schema upcasters (`UpcasterRegistry`) backed by single-writer `BEGIN IMMEDIATE` `SQLiteEventStore`.
-- **Content-Addressed Storage & Recovery Barriers (`ADR-0002`)**<br>
-  Implemented `CasProtectedStore` with domain partitions (`public`, `workspace`, `sensitive`, `restricted`), blob-before-reference staging, corruption quarantine, pin-aware garbage collection, and atomic `create_consistent_backup` / `restore_backup_with_erasure_barrier`.
-- **Stateless Worker & Linux Bubblewrap Sandbox (`ADR-0003`)**<br>
-  Implemented HTTP/ASGI Authority transport (`FastAPI` + `Uvicorn`), bearer authentication, non-loopback TLS fail-closed enforcement, durable `OperationIntent` + monotonic lease fencing + `outcome_unknown` reconciliation, `PluginRegistry`, and fail-closed `BubblewrapSandboxRunner`.
-- **Document Ingestion, Rendering & Verification Pipeline**<br>
-  Implemented page-linked PDF extraction (`pdfplumber` + `pypdfium2` + optional `pytesseract` OCR coverage diagnostics), offline vector PlantUML-to-SVG rendering (`PlantUmlSvgAdapter`), `TypstRendererAdapter` (`--root` confined), independent `PdfSvgDocumentVerifier` (SVG `viewBox`, page-1 cover anchors, font checks, margin bounds, banned placeholders), and `DeterministicZipPackager`.
-- **Course Plugin Candidates & Parameterized Typst Templates**<br>
-  Implemented built-in plugins for `computer-networks` (B5, `ipaddress` VLSM & OSPF wildcard validation), `database` (B5, static SQL validation & `bwrap` SQLite execution), and `object-oriented-programming` (A4, `bwrap` `javac`/`java` proof runner, offline UML SVG, root `.java` ZIP bundling), alongside fixed `b5.typ` & `a4.typ` templates (banner `bounds` vertical symmetry, proportional `0.90em` inline monospace, centered 18pt Garamond headings, and non-justified table typography).
-- **Unified Interfaces & Governance Gates**<br>
-  Shipped Typer resource/composite CLI (`laprak`), Textual Operator Console (`tui`), official MCP SDK server (`mcp stdio`/`http`), typed SDK (`LaprakClient`), optional `pydantic-ai-slim` adapter, `G0`-`G6` verification gates, structured logging/OpenTelemetry correlation, and Sphinx/ASEP repository documentation (`README.md`, `ARCHITECTURE.md`, `MANUAL.md`, `CONTRIBUTING.md`, `SECURITY.md`, ADRs, PlantUML SVG diagrams, CycloneDX SBOM).
+- Implemented immutable domain models (`Workspace -> Semester -> CourseInstance -> Report`), acyclic task DAG invalidation (`dag.py`), deterministic knowledge/grounding evaluators, strict `SemanticDocument` IR (`ir.py`), event reducers, and multi-hop schema upcasters (`UpcasterRegistry`) backed by single-writer `BEGIN IMMEDIATE` `SQLiteEventStore` (`ADR-0001`, `ADR-0004`).
+- Implemented `CasProtectedStore` with domain partitions (`public`, `workspace`, `sensitive`, `restricted`), blob-before-reference staging, corruption quarantine, pin-aware garbage collection, and atomic `create_consistent_backup` / `restore_backup_with_erasure_barrier` (`ADR-0002`).
+- Implemented HTTP/ASGI Authority transport (`FastAPI` + `Uvicorn`), bearer authentication, non-loopback TLS fail-closed enforcement, durable `OperationIntent`, monotonic lease fencing, `outcome_unknown` reconciliation, `PluginRegistry`, and fail-closed `BubblewrapSandboxRunner` (`ADR-0003`).
+- Implemented page-linked PDF extraction (`pdfplumber` + `pypdfium2` + optional `pytesseract` OCR coverage diagnostics), offline vector PlantUML-to-SVG rendering (`PlantUmlSvgAdapter`), `TypstRendererAdapter` (`--root` confined), independent `PdfSvgDocumentVerifier` (SVG `viewBox`, page-1 cover anchors, font checks, margin bounds, `[REAL DATA]` placeholder enforcement), and `DeterministicZipPackager`.
+- Implemented built-in course plugins for `computer-networks` (B5, `ipaddress` VLSM & OSPF wildcard validation), `database` (B5, static SQL validation & `bwrap` SQLite execution), and `object-oriented-programming` (A4, `bwrap` `javac`/`java` runner, offline UML SVG, root `.java` ZIP bundling), alongside parameterized `b5.typ` & `a4.typ` templates.
+- Shipped unified Typer CLI (`itera-lab-report`), accessible Textual Operator Console (`IteraLabReportOperatorApp` with dark/light toggle, responsive compact reflow, row-targeted approve/alt actions, and explicit loading/error states), official MCP server (`mcp stdio`/`http`), typed SDK (`IteraLabReportClient`), optional `pydantic-ai-slim` adapter, `G0`-`G6` verification gates, `DESIGN.md`, accessible Sphinx Alabaster overrides, and light-palette PlantUML architecture SVG diagrams.
 
 ### Verified Baseline (`linux-x86_64`)
 
-- Full verification suite passing (`uv lock --check`, `ruff check`, `ruff format --check`, `basedpyright` 0 errors, `lint-imports` 4/4 contracts kept, `pytest` 50/50 tests passing, `sphinx-build -W -n` 0 warnings, `pip-audit` 0 vulnerabilities, `asep check` 0 violations, `uv build` wheel & sdist).
+- Full local quality gate suite passes across `uv lock --check`, `ruff`, `basedpyright`, `lint-imports`, `pytest`, `sphinx-build -W -n`, `pip-audit`, `asep check`, and `uv build`.
 
 ### Known Open Blockers
 

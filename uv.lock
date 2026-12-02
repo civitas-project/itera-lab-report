@@ -783,6 +783,130 @@ wheels = [
 ]
 
 [[package]]
+name = "itera-lab-report"
+version = "0.1.0a1"
+source = { editable = "." }
+dependencies = [
+    { name = "defusedxml" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "keyring" },
+    { name = "mcp" },
+    { name = "networkx" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-sdk" },
+    { name = "pdfplumber" },
+    { name = "pillow" },
+    { name = "platformdirs" },
+    { name = "pydantic" },
+    { name = "pypdfium2" },
+    { name = "rich" },
+    { name = "structlog" },
+    { name = "textual" },
+    { name = "tomli-w" },
+    { name = "typer" },
+    { name = "uvicorn" },
+]
+
+[package.optional-dependencies]
+academic = [
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "polars", extra = ["rtcompat"] },
+    { name = "pybtex" },
+    { name = "scipy" },
+    { name = "sympy" },
+]
+agent = [
+    { name = "pydantic-ai-slim" },
+]
+ocr = [
+    { name = "pytesseract" },
+]
+vision = [
+    { name = "opencv-python-headless" },
+]
+
+[package.dev-dependencies]
+assurance = [
+    { name = "cyclonedx-bom" },
+    { name = "memray", marker = "sys_platform == 'linux'" },
+    { name = "mutmut" },
+    { name = "pip-audit" },
+    { name = "pytest-benchmark" },
+]
+dev = [
+    { name = "basedpyright" },
+    { name = "coverage" },
+    { name = "hypothesis" },
+    { name = "import-linter" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+]
+docs = [
+    { name = "sphinx" },
+]
+packaging = [
+    { name = "pyinstaller" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "fastapi", specifier = ">=0.165.0" },
+    { name = "httpx", specifier = ">=0.29.0" },
+    { name = "keyring", specifier = ">=25.5.0" },
+    { name = "matplotlib", marker = "extra == 'academic'", specifier = ">=3.10.0" },
+    { name = "mcp", specifier = ">=2.3.0" },
+    { name = "networkx", specifier = ">=3.7" },
+    { name = "numpy", marker = "extra == 'academic'", specifier = ">=2.5.5" },
+    { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = ">=5.1.0" },
+    { name = "opentelemetry-api", specifier = ">=1.29.0" },
+    { name = "opentelemetry-sdk", specifier = ">=1.29.0" },
+    { name = "pdfplumber", specifier = ">=0.11.11" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "platformdirs", specifier = ">=4.14.9" },
+    { name = "polars", extras = ["rtcompat"], marker = "extra == 'academic'", specifier = ">=1.20.0" },
+    { name = "pybtex", marker = "extra == 'academic'", specifier = ">=0.26.1" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+    { name = "pydantic-ai-slim", marker = "extra == 'agent'", specifier = ">=2.77.0" },
+    { name = "pypdfium2", specifier = ">=5.15.2" },
+    { name = "pytesseract", marker = "extra == 'ocr'", specifier = ">=0.3.13" },
+    { name = "rich", specifier = ">=15.0.0" },
+    { name = "scipy", marker = "extra == 'academic'", specifier = ">=1.18.1" },
+    { name = "structlog", specifier = ">=26.1.0" },
+    { name = "sympy", marker = "extra == 'academic'", specifier = ">=1.14.0" },
+    { name = "textual", specifier = ">=8.2.8" },
+    { name = "tomli-w", specifier = ">=1.2.0" },
+    { name = "typer", specifier = ">=0.29.3" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
+]
+provides-extras = ["agent", "ocr", "vision", "academic"]
+
+[package.metadata.requires-dev]
+assurance = [
+    { name = "cyclonedx-bom", specifier = ">=5.0.0" },
+    { name = "memray", marker = "sys_platform == 'linux'", specifier = ">=1.21.0" },
+    { name = "mutmut", specifier = ">=3.9.0" },
+    { name = "pip-audit", specifier = ">=2.10.1" },
+    { name = "pytest-benchmark", specifier = ">=5.3.1" },
+]
+dev = [
+    { name = "basedpyright", specifier = ">=1.40.2" },
+    { name = "coverage", specifier = ">=7.6.0" },
+    { name = "hypothesis", specifier = ">=6.124.0" },
+    { name = "import-linter", specifier = ">=2.17" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-asyncio", specifier = ">=1.5.0" },
+    { name = "pytest-cov", specifier = ">=7.1.0" },
+    { name = "ruff", specifier = ">=0.17.6" },
+]
+docs = [{ name = "sphinx", specifier = ">=9.2.0" }]
+packaging = [{ name = "pyinstaller", specifier = ">=6.22.3" }]
+
+[[package]]
 name = "jaraco-classes"
 version = "3.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -942,130 +1066,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e4/d4/14b21e4eb203c4d15425e8b6a2c625a320b4a1f2f7557eead63ffc30ffb7/kiwisolver-1.5.1-cp314-cp314t-win_amd64.whl", hash = "sha256:5978c3340f16a35c30f8ab2fa7bcf559973c55f1a5ef6970e1f621acf3c4db13", size = 75404, upload-time = "2026-08-28T10:27:08.892Z" },
     { url = "https://files.pythonhosted.org/packages/cb/f5/53157899fc7f45f76421b77b99eb1639dd0f83f26ff9d76300c96bb4a3b0/kiwisolver-1.5.1-cp314-cp314t-win_arm64.whl", hash = "sha256:ca307d6c259e5c98d3cb9ade55342b47a6839762caf2536f3d7b46ee660cc82e", size = 72946, upload-time = "2026-08-28T10:27:10.944Z" },
 ]
-
-[[package]]
-name = "laprak"
-version = "0.1.0a1"
-source = { editable = "." }
-dependencies = [
-    { name = "defusedxml" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "keyring" },
-    { name = "mcp" },
-    { name = "networkx" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-sdk" },
-    { name = "pdfplumber" },
-    { name = "pillow" },
-    { name = "platformdirs" },
-    { name = "pydantic" },
-    { name = "pypdfium2" },
-    { name = "rich" },
-    { name = "structlog" },
-    { name = "textual" },
-    { name = "tomli-w" },
-    { name = "typer" },
-    { name = "uvicorn" },
-]
-
-[package.optional-dependencies]
-academic = [
-    { name = "matplotlib" },
-    { name = "numpy" },
-    { name = "polars", extra = ["rtcompat"] },
-    { name = "pybtex" },
-    { name = "scipy" },
-    { name = "sympy" },
-]
-agent = [
-    { name = "pydantic-ai-slim" },
-]
-ocr = [
-    { name = "pytesseract" },
-]
-vision = [
-    { name = "opencv-python-headless" },
-]
-
-[package.dev-dependencies]
-assurance = [
-    { name = "cyclonedx-bom" },
-    { name = "memray", marker = "sys_platform == 'linux'" },
-    { name = "mutmut" },
-    { name = "pip-audit" },
-    { name = "pytest-benchmark" },
-]
-dev = [
-    { name = "basedpyright" },
-    { name = "coverage" },
-    { name = "hypothesis" },
-    { name = "import-linter" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-]
-docs = [
-    { name = "sphinx" },
-]
-packaging = [
-    { name = "pyinstaller" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "defusedxml", specifier = ">=0.7.1" },
-    { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "httpx", specifier = ">=0.29.0" },
-    { name = "keyring", specifier = ">=25.5.0" },
-    { name = "matplotlib", marker = "extra == 'academic'", specifier = ">=3.10.0" },
-    { name = "mcp", specifier = ">=2.3.0" },
-    { name = "networkx", specifier = ">=3.7" },
-    { name = "numpy", marker = "extra == 'academic'", specifier = ">=2.5.5" },
-    { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = ">=5.1.0" },
-    { name = "opentelemetry-api", specifier = ">=1.29.0" },
-    { name = "opentelemetry-sdk", specifier = ">=1.29.0" },
-    { name = "pdfplumber", specifier = ">=0.11.11" },
-    { name = "pillow", specifier = ">=13.0.0" },
-    { name = "platformdirs", specifier = ">=4.14.9" },
-    { name = "polars", extras = ["rtcompat"], marker = "extra == 'academic'", specifier = ">=1.20.0" },
-    { name = "pybtex", marker = "extra == 'academic'", specifier = ">=0.26.1" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "pydantic-ai-slim", marker = "extra == 'agent'", specifier = ">=2.77.0" },
-    { name = "pypdfium2", specifier = ">=5.15.2" },
-    { name = "pytesseract", marker = "extra == 'ocr'", specifier = ">=0.3.13" },
-    { name = "rich", specifier = ">=15.0.0" },
-    { name = "scipy", marker = "extra == 'academic'", specifier = ">=1.18.1" },
-    { name = "structlog", specifier = ">=26.1.0" },
-    { name = "sympy", marker = "extra == 'academic'", specifier = ">=1.14.0" },
-    { name = "textual", specifier = ">=8.2.8" },
-    { name = "tomli-w", specifier = ">=1.2.0" },
-    { name = "typer", specifier = ">=0.29.3" },
-    { name = "uvicorn", specifier = ">=0.55.0" },
-]
-provides-extras = ["agent", "ocr", "vision", "academic"]
-
-[package.metadata.requires-dev]
-assurance = [
-    { name = "cyclonedx-bom", specifier = ">=5.0.0" },
-    { name = "memray", marker = "sys_platform == 'linux'", specifier = ">=1.21.0" },
-    { name = "mutmut", specifier = ">=3.9.0" },
-    { name = "pip-audit", specifier = ">=2.10.1" },
-    { name = "pytest-benchmark", specifier = ">=5.3.1" },
-]
-dev = [
-    { name = "basedpyright", specifier = ">=1.40.2" },
-    { name = "coverage", specifier = ">=7.6.0" },
-    { name = "hypothesis", specifier = ">=6.124.0" },
-    { name = "import-linter", specifier = ">=2.17" },
-    { name = "pytest", specifier = ">=9.2.0" },
-    { name = "pytest-asyncio", specifier = ">=1.5.0" },
-    { name = "pytest-cov", specifier = ">=7.1.0" },
-    { name = "ruff", specifier = ">=0.17.6" },
-]
-docs = [{ name = "sphinx", specifier = ">=9.2.0" }]
-packaging = [{ name = "pyinstaller", specifier = ">=6.22.3" }]
 
 [[package]]
 name = "lark"

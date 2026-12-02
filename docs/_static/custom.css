@@ -1,0 +1,38 @@
+/* Accessible contrast and navy identity overrides aligned with DESIGN.md. */
+
+body {
+    color: #1F2328;
+    background-color: #FFFFFF;
+}
+
+div.footer,
+div.footer a,
+div.relations,
+div.relations a {
+    color: #4A5568;
+}
+
+div.sphinxsidebar h1.logo a,
+h1,
+h2,
+h3,
+a.headerlink {
+    color: #1E3A5F;
+}
+
+a {
+    color: #0969DA;
+}
+
+table.docutils,
+table.docutils th,
+table.docutils td {
+    border-color: #57606A;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+    outline: 2px solid #0969DA;
+    outline-offset: 2px;
+}

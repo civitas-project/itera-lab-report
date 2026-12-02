@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi.testclient import TestClient
 
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.adapters.transport import CredentialRegistry, validate_bind_security
-from laprak.adapters.transport.authority_http import create_authority_fastapi_app
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.contracts.worker import PluginManifestContract, PluginTier, ResourceLimits
-from laprak.domain import (
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.adapters.transport import CredentialRegistry, validate_bind_security
+from itera_lab_report.adapters.transport.authority_http import create_authority_fastapi_app
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.contracts.worker import PluginManifestContract, PluginTier, ResourceLimits
+from itera_lab_report.domain import (
     ActorRole,
     CapabilityOperation,
     CommandKind,
@@ -25,18 +25,18 @@ from laprak.domain import (
     RiskTier,
     canonical_sha256_hex,
 )
-from laprak.infrastructure.clock import ManualClock, UuidIdGenerator
-from laprak.plugins import (
+from itera_lab_report.infrastructure.clock import ManualClock, UuidIdGenerator
+from itera_lab_report.plugins import (
     BubblewrapSandboxRunner,
     PluginExecutionResult,
     PluginRegistry,
     validate_sandbox_prereqs,
 )
-from laprak.ports.isolation import SandboxExecutionSpec
-from laprak.services.authority import AuthorityRuntime
+from itera_lab_report.ports.isolation import SandboxExecutionSpec
+from itera_lab_report.services.authority import AuthorityRuntime
 
 if TYPE_CHECKING:
-    from laprak.plugins import PluginInvocationContext
+    from itera_lab_report.plugins import PluginInvocationContext
 
 
 def _make_runtime(tmp_path: Path) -> tuple[AuthorityRuntime, str, str]:
@@ -159,11 +159,11 @@ def test_bubblewrap_isolation_blocks_host_paths_env_secrets_network_and_runaways
     work_dir = tmp_path / "bwrap_work"
     runner = BubblewrapSandboxRunner()
 
-    # 1. Host secret path, parent env, and outbound network must all be unreachable
+    # Verify host files, environment variables, and outbound network stay unreachable.
     attack_script = (
         "import os, pathlib, socket\n"
         f"secret_exists = pathlib.Path({str(host_secret)!r}).exists()\n"
-        "has_token = 'LAPRAK_SECRET' in os.environ\n"
+        "has_token = 'ITERA_LAB_REPORT_SECRET' in os.environ\n"
         "net_blocked = False\n"
         "try:\n"
         "    s = socket.create_connection(('192.0.2.1', 80), timeout=0.5)\n"
@@ -175,7 +175,7 @@ def test_bubblewrap_isolation_blocks_host_paths_env_secrets_network_and_runaways
         "assert net_blocked, 'Network socket unexpectedly succeeded!'\n"
         "print('CONFINEMENT_VERIFIED')\n"
     )
-    monkeypatch.setenv("LAPRAK_SECRET", "must-not-leak")
+    monkeypatch.setenv("ITERA_LAB_REPORT_SECRET", "must-not-leak")
     res = runner.run(
         SandboxExecutionSpec(
             command=("/usr/bin/python3", "-I", "-c", attack_script),
@@ -186,7 +186,7 @@ def test_bubblewrap_isolation_blocks_host_paths_env_secrets_network_and_runaways
     assert res.returncode == 0, res.stderr.decode()
     assert b"CONFINEMENT_VERIFIED" in res.stdout
 
-    # 2. Memory bomb exceeding prlimit AS limit (256 MB) must fail safely
+    # Verify memory bomb exceeding prlimit address-space cap fails cleanly.
     mem_res = runner.run(
         SandboxExecutionSpec(
             command=(
@@ -201,7 +201,7 @@ def test_bubblewrap_isolation_blocks_host_paths_env_secrets_network_and_runaways
     )
     assert mem_res.returncode != 0
 
-    # 3. CPU timeout must trigger bounded timeout result
+    # Verify CPU infinite loop stops at the configured wall timeout.
     timeout_res = runner.run(
         SandboxExecutionSpec(
             command=("/usr/bin/python3", "-I", "-c", "while True: pass"),
@@ -300,7 +300,7 @@ def test_plugin_registry_version_hash_traversal_capability_and_revocation(tmp_pa
 
 @pytest.mark.contract
 def test_worker_and_plugins_never_import_sqlite_or_persistence_adapters() -> None:
-    root = Path(__file__).resolve().parents[2] / "src" / "laprak"
+    root = Path(__file__).resolve().parents[2] / "src" / "itera_lab_report"
     targets = [
         *(root / "services" / "worker").rglob("*.py"),
         *(root / "plugins").rglob("*.py"),
@@ -312,10 +312,10 @@ def test_worker_and_plugins_never_import_sqlite_or_persistence_adapters() -> Non
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert "sqlite" not in alias.name
-                    assert not alias.name.startswith("laprak.adapters.persistence")
+                    assert not alias.name.startswith("itera_lab_report.adapters.persistence")
             elif isinstance(node, ast.ImportFrom) and node.module is not None:
                 assert "sqlite" not in node.module
-                assert not node.module.startswith("laprak.adapters.persistence")
+                assert not node.module.startswith("itera_lab_report.adapters.persistence")
 
 
 @pytest.mark.conformance

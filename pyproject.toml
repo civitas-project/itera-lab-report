@@ -1,5 +1,5 @@
 [project]
-name = "laprak"
+name = "itera-lab-report"
 version = "0.1.0a1"
 description = "Private agentic laboratory report production system for ITERA Informatics"
 readme = "README.md"
@@ -45,7 +45,7 @@ academic = [
 ]
 
 [project.scripts]
-laprak = "laprak.interfaces.cli.app:main"
+itera-lab-report = "itera_lab_report.interfaces.cli.app:main"
 
 [dependency-groups]
 dev = [
@@ -77,11 +77,11 @@ requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "laprak"
+module-name = "itera_lab_report"
 source-exclude = [
     "private_evidence/**",
     "docs/_build/**",
-    ".laprak/**",
+    ".itera-lab-report/**",
 ]
 
 [tool.ruff]
@@ -149,26 +149,26 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["src/laprak"]
+source = ["src/itera_lab_report"]
 branch = true
 
 [tool.importlinter]
-root_package = "laprak"
+root_package = "itera_lab_report"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Domain must stay pure (no framework, persistence, network, or outer-layer imports)"
 type = "forbidden"
-source_modules = ["laprak.domain"]
+source_modules = ["itera_lab_report.domain"]
 forbidden_modules = [
-    "laprak.contracts",
-    "laprak.ports",
-    "laprak.application",
-    "laprak.governance",
-    "laprak.verification",
-    "laprak.adapters",
-    "laprak.infrastructure",
-    "laprak.interfaces",
+    "itera_lab_report.contracts",
+    "itera_lab_report.ports",
+    "itera_lab_report.application",
+    "itera_lab_report.governance",
+    "itera_lab_report.verification",
+    "itera_lab_report.adapters",
+    "itera_lab_report.infrastructure",
+    "itera_lab_report.interfaces",
     "pydantic",
     "fastapi",
     "uvicorn",
@@ -193,23 +193,23 @@ forbidden_modules = [
 [[tool.importlinter.contracts]]
 name = "Ports and contracts must not import governance, verification, adapters, infrastructure, or interfaces"
 type = "forbidden"
-source_modules = ["laprak.ports", "laprak.contracts"]
+source_modules = ["itera_lab_report.ports", "itera_lab_report.contracts"]
 forbidden_modules = [
-    "laprak.governance",
-    "laprak.verification",
-    "laprak.adapters",
-    "laprak.infrastructure",
-    "laprak.interfaces",
+    "itera_lab_report.governance",
+    "itera_lab_report.verification",
+    "itera_lab_report.adapters",
+    "itera_lab_report.infrastructure",
+    "itera_lab_report.interfaces",
 ]
 
 [[tool.importlinter.contracts]]
 name = "Application and governance must not import adapters, infrastructure, interfaces, or sqlite3"
 type = "forbidden"
-source_modules = ["laprak.application", "laprak.governance"]
+source_modules = ["itera_lab_report.application", "itera_lab_report.governance"]
 forbidden_modules = [
-    "laprak.adapters",
-    "laprak.infrastructure",
-    "laprak.interfaces",
+    "itera_lab_report.adapters",
+    "itera_lab_report.infrastructure",
+    "itera_lab_report.interfaces",
     "sqlite3",
     "fastapi",
     "typer",
@@ -221,15 +221,15 @@ forbidden_modules = [
 name = "Interfaces must not directly import adapters or sqlite3"
 type = "forbidden"
 allow_indirect_imports = true
-source_modules = ["laprak.interfaces"]
+source_modules = ["itera_lab_report.interfaces"]
 forbidden_modules = [
-    "laprak.adapters",
+    "itera_lab_report.adapters",
     "sqlite3",
 ]
 
 [tool.mutmut]
-source_paths = ["src/laprak"]
-only_mutate = ["src/laprak/domain/dag.py", "src/laprak/domain/scopes.py"]
+source_paths = ["src/itera_lab_report"]
+only_mutate = ["src/itera_lab_report/domain/dag.py", "src/itera_lab_report/domain/scopes.py"]
 pytest_add_cli_args_test_selection = ["tests/unit", "tests/property"]
 also_copy = ["profiles", "docs/adr", "LICENSE", "NOTICE", "README.md"]
-mutants_dir = "/tmp/laprak_mutants"
+mutants_dir = "/tmp/itera_lab_report_mutants"

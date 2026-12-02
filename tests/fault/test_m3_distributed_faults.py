@@ -12,23 +12,23 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.adapters.transport import (
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.adapters.transport import (
     AuthorityClientConfig,
     CredentialRegistry,
     HttpAuthorityClient,
 )
-from laprak.adapters.transport.server import run_authority_server
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.contracts.worker import (
+from itera_lab_report.adapters.transport.server import run_authority_server
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.contracts.worker import (
     ClaimLeaseRequest,
     LeaseHeartbeatRequest,
     PluginManifestContract,
     PluginTier,
     SubmitAttemptOutcomeRequest,
 )
-from laprak.domain import (
+from itera_lab_report.domain import (
     AcademicPolicyStatus,
     ActorRole,
     AttemptState,
@@ -40,15 +40,15 @@ from laprak.domain import (
     TaskState,
     canonical_sha256_hex,
 )
-from laprak.infrastructure.clock import ManualClock, UuidIdGenerator
-from laprak.plugins import BubblewrapSandboxRunner, PluginExecutionResult, PluginRegistry
-from laprak.services.authority import AuthorityRuntime
-from laprak.services.worker import WorkerRuntime
+from itera_lab_report.infrastructure.clock import ManualClock, UuidIdGenerator
+from itera_lab_report.plugins import BubblewrapSandboxRunner, PluginExecutionResult, PluginRegistry
+from itera_lab_report.services.authority import AuthorityRuntime
+from itera_lab_report.services.worker import WorkerRuntime
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from laprak.plugins import PluginInvocationContext
+    from itera_lab_report.plugins import PluginInvocationContext
 
 
 def _setup_authority_env(
@@ -192,16 +192,16 @@ def test_real_subprocess_worker_over_http_with_bubblewrap_completes_cleanly(tmp_
 
     with run_authority_server(runtime, host="127.0.0.1", port=0) as srv:
         env = dict(os.environ)
-        env["LAPRAK_WORKER_TOKEN"] = worker_tok
+        env["ITERA_LAB_REPORT_WORKER_TOKEN"] = worker_tok
         proc = subprocess.run(
             [
                 sys.executable,
                 "-m",
-                "laprak.services.worker",
+                "itera_lab_report.services.worker",
                 "--url",
                 srv.base_url,
                 "--token-env",
-                "LAPRAK_WORKER_TOKEN",
+                "ITERA_LAB_REPORT_WORKER_TOKEN",
                 "--worker-id",
                 "worker_proc_1",
                 "--operation-id",
@@ -280,17 +280,17 @@ def test_worker_sigkill_lease_expiry_reconcile_and_late_fenced_rejection(tmp_pat
 
     with run_authority_server(runtime, host="127.0.0.1", port=0) as srv:
         env = dict(os.environ)
-        env["LAPRAK_WORKER_TOKEN"] = worker_tok
+        env["ITERA_LAB_REPORT_WORKER_TOKEN"] = worker_tok
         # Launch real subprocess that claims lease and stalls before submit, then SIGKILL it
         proc = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
-                "laprak.services.worker",
+                "itera_lab_report.services.worker",
                 "--url",
                 srv.base_url,
                 "--token-env",
-                "LAPRAK_WORKER_TOKEN",
+                "ITERA_LAB_REPORT_WORKER_TOKEN",
                 "--worker-id",
                 "worker_crash",
                 "--operation-id",
@@ -328,7 +328,7 @@ def test_worker_sigkill_lease_expiry_reconcile_and_late_fenced_rejection(tmp_pat
             TaskState.OUTCOME_UNKNOWN
         )
 
-        # Blind re-claim on non-idempotent op in OUTCOME_UNKNOWN MUST be blocked!
+        # Non-idempotent attempt in outcome_unknown cannot be re-claimed without reconciliation.
         with HttpAuthorityClient(
             AuthorityClientConfig(base_url=srv.base_url, bearer_token=worker_tok)
         ) as cli:
@@ -348,7 +348,7 @@ def test_worker_sigkill_lease_expiry_reconcile_and_late_fenced_rejection(tmp_pat
             assert rej is not None
             assert rej.status == ResultStatus.BLOCKED
 
-            # Late outcome submission with stale fence_token=1 MUST fail with CONFLICT!
+            # Late outcome carrying expired fence_token=1 fails with conflict.
             stale_sub = cli.submit_attempt_outcome(
                 SubmitAttemptOutcomeRequest(
                     command_id="late_fenced",
@@ -475,7 +475,7 @@ def test_invalidation_mid_run_cancels_heartbeat_and_blocks_stale_fence(tmp_path:
         )
         assert hb.active is False
 
-        # Any late outcome from invalidated att_1 MUST fail with CONFLICT
+        # Invalidated attempt att_1 cannot commit outcomes after lease revocation.
         late = cli.submit_attempt_outcome(
             SubmitAttemptOutcomeRequest(
                 command_id="late_inv",

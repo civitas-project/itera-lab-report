@@ -23,7 +23,7 @@ htmlcov/
 mutants/
 
 # Local runtime state & private evidence (never commit sensitive data)
-.laprak/
+.itera-lab-report/
 *.db
 *.sqlite
 *.sqlite3

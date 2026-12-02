@@ -7,17 +7,17 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.domain import (
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.domain import (
     AcademicPolicyStatus,
     CommandKind,
     DomainError,
     ProtectionDomain,
     ReportState,
 )
-from laprak.infrastructure.clock import UuidIdGenerator
+from itera_lab_report.infrastructure.clock import UuidIdGenerator
 
 if TYPE_CHECKING:
     from pathlib import Path

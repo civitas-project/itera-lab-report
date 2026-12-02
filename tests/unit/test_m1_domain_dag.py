@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from laprak.domain import (
+from itera_lab_report.domain import (
     CURRENT_COMMAND_SCHEMA_VERSION,
     AcademicPolicyStatus,
     ActorRole,
@@ -368,8 +368,7 @@ def test_typed_render_invalidation_keeps_sql_and_invalidates_render_attempt() ->
     assert state.tasks["t_sql"].state == TaskState.VERIFIED
     assert state.tasks["t_render"].state == TaskState.LEASED
 
-    # Trigger RENDER margin invalidation at t_src: must NOT mark verified t_sql stale,
-    # MUST invalidate active attempt att_ren on t_render!
+    # Render invalidation on t_src must invalidate att_ren while keeping verified t_sql intact.
     state = decide(
         state,
         _cmd(
@@ -391,7 +390,7 @@ def test_typed_render_invalidation_keeps_sql_and_invalidates_render_attempt() ->
     assert state.tasks["t_render"].state == TaskState.STALE
     assert state.attempts["att_ren"].state.value == "invalidated"
 
-    # Stale attempt att_ren cannot submit completion later!
+    # Superseded attempt att_ren cannot commit late results.
     with pytest.raises(DomainError) as exc_info:
         decide(
             state,
@@ -550,7 +549,7 @@ def test_raw_sensitive_field_rejected_and_replay_deterministic() -> None:
     # Replay from empty state matches live state for added events
     base_state, _ = _setup_report_state()
     replayed = base_state
-    from laprak.domain import apply_event
+    from itera_lab_report.domain import apply_event
 
     for ev in events:
         replayed = apply_event(replayed, ev)
@@ -628,7 +627,7 @@ def test_non_idempotent_outcome_unknown_cannot_blind_retry_until_reconciled() ->
 
     assert state.tasks["t_sql"].state == TaskState.OUTCOME_UNKNOWN
 
-    # Blind re-claim must fail closed!
+    # Blind re-claim fails closed until reconciled.
     with pytest.raises(DomainError) as exc_info:
         decide(
             state,

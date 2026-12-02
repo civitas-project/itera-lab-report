@@ -38,9 +38,9 @@ _FORBIDDEN_DOMAIN_ROOTS = frozenset(
 
 @pytest.mark.contract
 def test_domain_has_no_forbidden_imports() -> None:
-    domain_root = Path(__file__).resolve().parents[2] / "src" / "laprak" / "domain"
+    domain_root = Path(__file__).resolve().parents[2] / "src" / "itera_lab_report" / "domain"
     py_files = sorted(domain_root.rglob("*.py"))
-    assert py_files, "Expected pure domain modules under src/laprak/domain"
+    assert py_files, "Expected pure domain modules under src/itera_lab_report/domain"
 
     for path in py_files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -51,14 +51,14 @@ def test_domain_has_no_forbidden_imports() -> None:
                     assert top not in _FORBIDDEN_DOMAIN_ROOTS, (
                         f"Forbidden import {alias.name} in {path}"
                     )
-                    assert not alias.name.startswith("laprak.") or alias.name.startswith(
-                        "laprak.domain"
+                    assert not alias.name.startswith("itera_lab_report.") or alias.name.startswith(
+                        "itera_lab_report.domain"
                     ), f"Cross-layer import {alias.name} in {path}"
             elif isinstance(node, ast.ImportFrom) and node.module is not None:
                 top = node.module.split(".", 1)[0]
                 assert top not in _FORBIDDEN_DOMAIN_ROOTS, (
                     f"Forbidden import-from {node.module} in {path}"
                 )
-                assert not node.module.startswith("laprak.") or node.module.startswith(
-                    "laprak.domain"
+                assert not node.module.startswith("itera_lab_report.") or node.module.startswith(
+                    "itera_lab_report.domain"
                 ), f"Cross-layer import-from {node.module} in {path}"

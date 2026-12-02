@@ -7,7 +7,7 @@
 - **CPU:** `Intel(R) Core(TM) i5-3320M CPU @ 2.60GHz` (no AVX2/FMA; dual-core 4-thread Ivy Bridge)
 - **OS:** Void Linux `6.18.62_1` (`x86_64`)
 - **Runtime:** CPython `3.14.8`, SQLite `3.53.4`, Typst `0.15.1`, bubblewrap `0.13.1`
-- **Command:** `uv run --locked pytest tests/benchmark/test_m6_performance.py -v --benchmark-json=/tmp/laprak_m6_bench.json`
+- **Command:** `uv run --locked pytest tests/benchmark/test_m6_performance.py -v --benchmark-json=/tmp/itera_lab_report_m6_bench.json`
 
 ## Measured Results & Budgets
 

@@ -7,7 +7,7 @@ Updated: 2026-12-02 (M7 RC verification)
 | Profile | OS / Arch | Python Patch | Distribution Channel | Tier-2 Isolation | Status | Evidence / Blocker |
 |---|---|---|---|---|---|---|
 | `linux-x86_64` | Void Linux `6.18.62_1` `x86_64` | `3.14.8` | Source / Wheel / sdist (`uv_build`) | `bubblewrap 0.13.1` (`--unshare-all --cap-drop ALL --clearenv`) | `VERIFIED` (RC only; external blockers open) | Clean-venv wheel & sdist smoke (`version`, `doctor`, `plugin list`, `init`, `produce`), `pytest`, `pip-audit`, SBOM |
-| `linux-x86_64-standalone` | Void Linux `6.18.62_1` `x86_64` | `3.14.8` | PyInstaller `6.22.3` `--onefile` ELF | `bubblewrap 0.13.1` | `VERIFIED` (RC smoke) | `laprak` 73 MiB standalone ELF passed `version`, `doctor`, `init`, `produce` (3-page verified PDF + ZIP) |
+| `linux-x86_64-standalone` | Void Linux `6.18.62_1` `x86_64` | `3.14.8` | PyInstaller `6.22.3` `--onefile` ELF | `bubblewrap 0.13.1` | `VERIFIED` (RC smoke) | `itera-lab-report` standalone ELF passed `version`, `doctor`, `init`, `produce` |
 | `linux-aarch64` | Linux `aarch64` | `3.14.x` | Wheel / sdist / PyInstaller | `bubblewrap` (untested) | `BLOCKED` | `BLK-PLATFORM-MATRIX` (no runner) |
 | `macos-x86_64` | macOS `x86_64` | `3.14.x` | Wheel / sdist / PyInstaller | Seatbelt (unimplemented/unverified) | `BLOCKED` | `BLK-PLATFORM-MATRIX` (no runner) |
 | `macos-arm64` | macOS `arm64` | `3.14.x` | Wheel / sdist / PyInstaller | Seatbelt (unimplemented/unverified) | `BLOCKED` | `BLK-PLATFORM-MATRIX` (no runner) |

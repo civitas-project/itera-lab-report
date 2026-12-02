@@ -5722,7 +5722,7 @@
           }
         }
       ],
-      "name": "laprak",
+      "name": "itera-lab-report",
       "type": "application",
       "version": "0.1.0a1"
     },
@@ -5732,7 +5732,6 @@
         "value": "true"
       }
     ],
-    "timestamp": "2023-11-14T22:13:20+00:00",
     "tools": {
       "components": [
         {

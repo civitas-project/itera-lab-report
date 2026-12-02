@@ -1,0 +1,89 @@
+@startuml authority_worker_bce
+title itera-lab-report - Single-Authority Command, Fenced Worker Lease, and Verified Build Sequence
+
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Liberation Sans"
+skinparam defaultFontColor #111827
+skinparam ArrowColor #0969DA
+skinparam ArrowFontColor #1F2328
+skinparam ActorBorderColor #1E3A5F
+skinparam ActorBackgroundColor #F8FAFC
+skinparam ActorFontColor #111827
+skinparam BoundaryBorderColor #1E3A5F
+skinparam BoundaryBackgroundColor #F8FAFC
+skinparam BoundaryFontColor #111827
+skinparam ControlBorderColor #1E3A5F
+skinparam ControlBackgroundColor #FFFFFF
+skinparam ControlFontColor #111827
+skinparam EntityBorderColor #475569
+skinparam EntityBackgroundColor #FFFFFF
+skinparam EntityFontColor #111827
+skinparam DatabaseBorderColor #1E3A5F
+skinparam DatabaseBackgroundColor #F8FAFC
+skinparam DatabaseFontColor #111827
+skinparam SequenceLifeLineBorderColor #475569
+skinparam SequenceLifeLineBackgroundColor #FFFFFF
+skinparam SequenceGroupBorderColor #475569
+skinparam SequenceGroupBackgroundColor #F8FAFC
+skinparam SequenceGroupHeaderFontColor #1E3A5F
+skinparam SequenceGroupFontColor #111827
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+skinparam BoxPadding 10
+skinparam ParticipantPadding 10
+
+actor "Operator / External Agent" as Actor
+boundary "CLI / TUI / MCP / SDK" as Iface <<Boundary>>
+control "AuthorityRuntime + Service" as Authority <<Control>>
+database "SQLite WAL + CAS Store" as Store <<Entity>>
+boundary "Stateless WorkerRuntime" as Worker <<Boundary>>
+entity "PluginRegistry + bwrap / Typst / Verifier" as Sandbox <<Entity>>
+
+autonumber "<b>[00]</b>"
+
+Actor -> Iface : invoke command / produce(report_id)
+activate Iface
+Iface -> Authority : submit_command(CommandRequest, expected_revisions)
+activate Authority
+Authority -> Store : BEGIN IMMEDIATE + dedup + revision check + append events + issue OperationIntent
+activate Store
+Store --> Authority : committed_revisions, projection_watermark
+deactivate Store
+Authority --> Iface : ResultEnvelope(ACCEPTED)
+
+Worker -> Authority : POST /v1/workers/leases/claim (Bearer Auth)
+activate Worker
+Authority -> Store : assign attempt_id + monotonic fence_token + lease_ttl
+Authority --> Worker : ClaimLeaseResponse(fence_token, spec_ref)
+
+opt spec_ref present
+  Worker -> Authority : GET /v1/blobs/{domain}/{ref_id}
+  Authority --> Worker : verified spec bytes
+end
+
+Worker -> Sandbox : invoke plugin under bubblewrap (--unshare-all --cap-drop ALL) or Typst --root
+activate Sandbox
+Sandbox -> Sandbox : run course checks / Typst PDF+SVG / PdfSvgDocumentVerifier / DeterministicZipPackager
+Sandbox --> Worker : PluginExecutionResult + output_artifacts
+deactivate Sandbox
+
+Worker -> Authority : POST /v1/workers/leases/heartbeat (fence_token)
+Authority --> Worker : LeaseHeartbeatResponse(active)
+
+alt Lease Active and Outcome Verified
+  Worker -> Authority : POST /v1/workers/attempts/outcome (fence_token, outcome="succeeded")
+  Authority -> Store : verify monotonic fence_token + commit G3/G4/G5 verdicts
+  Authority --> Worker : ResultEnvelope(ACCEPTED)
+else Lease Expired or Interrupted During Non-Idempotent Side Effect
+  Worker -> Authority : abort or submit failure diagnostics
+  Authority -> Store : transition operation to outcome_unknown -> reconciling
+  Authority --> Worker : ResultEnvelope(CONFLICT / UNKNOWN)
+end
+
+deactivate Worker
+Authority --> Iface : final watermark + package digests
+deactivate Authority
+Iface --> Actor : PDF + ZIP + ExitCode / JSON ResultEnvelope
+deactivate Iface
+
+@enduml

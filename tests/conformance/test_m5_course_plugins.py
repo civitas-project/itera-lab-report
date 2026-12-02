@@ -14,16 +14,16 @@ import pypdfium2 as pdfium
 import pytest
 from typer.testing import CliRunner
 
-from laprak.adapters.diagrams import PlantUmlSvgAdapter
-from laprak.adapters.packaging import DeterministicZipPackager
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.adapters.rendering import TypstRendererAdapter
-from laprak.application.authority_service import AuthorityService
-from laprak.domain import (
+from itera_lab_report.adapters.diagrams import PlantUmlSvgAdapter
+from itera_lab_report.adapters.packaging import DeterministicZipPackager
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.adapters.rendering import TypstRendererAdapter
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.domain import (
     DomainError,
     ProtectionDomain,
 )
-from laprak.domain.ir import (
+from itera_lab_report.domain.ir import (
     CodeBlockNode,
     DocumentMetadata,
     FigureNode,
@@ -33,11 +33,11 @@ from laprak.domain.ir import (
     TableNode,
     TextRun,
 )
-from laprak.infrastructure.clock import SystemClock, UuidIdGenerator
-from laprak.infrastructure.host_inspect import inspect_host_workstation
-from laprak.interfaces.cli.app import app as cli_app
-from laprak.plugins import BubblewrapSandboxRunner, PluginRegistry
-from laprak.plugins.builtins import (
+from itera_lab_report.infrastructure.clock import SystemClock, UuidIdGenerator
+from itera_lab_report.infrastructure.host_inspect import inspect_host_workstation
+from itera_lab_report.interfaces.cli.app import app as cli_app
+from itera_lab_report.plugins import BubblewrapSandboxRunner, PluginRegistry
+from itera_lab_report.plugins.builtins import (
     CN_PLUGIN_ID,
     DB_PLUGIN_ID,
     OOP_PLUGIN_ID,
@@ -50,7 +50,7 @@ from laprak.plugins.builtins import (
     register_builtin_plugins,
     verify_vlsm_plan,
 )
-from laprak.verification import PdfSvgDocumentVerifier
+from itera_lab_report.verification import PdfSvgDocumentVerifier
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -76,7 +76,7 @@ def test_host_workstation_inspection_is_empirical_and_honest() -> None:
 
 @pytest.mark.conformance
 def test_computer_networks_plugin_b5_vlsm_overlap_wildcard_and_pdf_render(tmp_path: Path) -> None:
-    # 1. Overlapping subnets and wrong OSPF wildcard MUST be caught mathematically
+    # Reject overlapping subnets and invalid OSPF wildcards mathematically.
     bad_rep = verify_vlsm_plan(
         "192.0.2.0/24",
         [
@@ -95,7 +95,7 @@ def test_computer_networks_plugin_b5_vlsm_overlap_wildcard_and_pdf_render(tmp_pa
     assert any("wildcard" in v.lower() for v in bad_rep.violations)
     assert bad_rep.external_simulator_blocker is not None
 
-    # 2. Valid VLSM plan with manual simulator attestation passes via PluginRegistry
+    # Accept valid VLSM allocation paired with manual simulator attestation.
     reg = PluginRegistry(host_platform="linux-x86_64")
     register_builtin_plugins(reg)
     spec_payload = {
@@ -131,7 +131,6 @@ def test_computer_networks_plugin_b5_vlsm_overlap_wildcard_and_pdf_render(tmp_pa
     assert len(vlsm_data["rows"]) == 2
     assert vlsm_data["rows"][0]["broadcast_address"] == "192.0.2.127"
 
-    # 3. Render complete B5 Computer Networks report + verify margins/pages
     tpl = computer_networks_template_config()
     assert tpl.paper_format == "B5"
     db_path = tmp_path / "cn.sqlite3"
@@ -277,13 +276,12 @@ def test_database_plugin_b5_sql_static_bwrap_sandbox_and_external_blocker(tmp_pa
 
 @pytest.mark.conformance
 def test_oop_plugin_a4_bwrap_java_offline_uml_svg_and_root_java_zip(tmp_path: Path) -> None:
-    # 1. Unsafe PlantUML include directive rejected fail-closed
+    # Reject unsafe PlantUML include directive fail-closed.
     uml = PlantUmlSvgAdapter()
     with pytest.raises(DomainError) as exc_uml:
         uml.render_svg("@startuml\n!include /etc/passwd\nclass Evil\n@enduml")
     assert exc_uml.value.code == "SECURITY_ERROR"
 
-    # 2. Invoke OOP plugin in isolated bwrap sandbox compiling/running Java + rendering UML SVG
     reg = PluginRegistry(host_platform="linux-x86_64")
     register_builtin_plugins(reg)
 
@@ -344,7 +342,6 @@ def test_oop_plugin_a4_bwrap_java_offline_uml_svg_and_root_java_zip(tmp_path: Pa
     svg_root = Det.fromstring(svg_bytes)
     assert svg_root.tag.endswith("svg")
 
-    # 3. Render A4 OOP Typst report with vector UML SVG & Java stdout, verify & package ZIP w/ .java
     tpl = oop_template_config()
     assert tpl.paper_format == "A4"
     db_path = tmp_path / "oop.sqlite3"
@@ -432,7 +429,7 @@ def test_oop_plugin_a4_bwrap_java_offline_uml_svg_and_root_java_zip(tmp_path: Pa
     assert ver.passed is True, (ver.errors, ver.overflow_violations)
     assert ver.paper_format == "A4"
 
-    # Nested .java inside subdir MUST be rejected by flat OOP packaging contract
+    # Flat OOP archive contract forbids nested directories for .java files.
     with pytest.raises(DomainError) as bad_pkg:
         package_oop_submission(
             DeterministicZipPackager(),
@@ -481,7 +478,9 @@ def test_shared_b5_template_banner_symmetry_monospace_scaling_and_heading_parity
     # Verify proportional inline monospace scaling inside summary-box (8.5pt) vs prose (12pt)
     # and vertical pixel symmetry inside cover banner rectangle (y=237.52..335.06pt).
     b5_bytes = (
-        importlib.resources.files("laprak.resources.templates").joinpath("b5.typ").read_bytes()
+        importlib.resources.files("itera_lab_report.resources.templates")
+        .joinpath("b5.typ")
+        .read_bytes()
     )
     b5_dir = tmp_path / "b5_shared_check"
     b5_dir.mkdir(parents=True, exist_ok=True)

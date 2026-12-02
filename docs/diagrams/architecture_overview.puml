@@ -1,0 +1,83 @@
+@startuml architecture_overview
+title itera-lab-report - Hexagonal Layers and Dependency Boundaries
+
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Liberation Sans"
+skinparam defaultFontColor #111827
+skinparam ArrowColor #0969DA
+skinparam ArrowFontColor #1F2328
+skinparam PackageBackgroundColor #F8FAFC
+skinparam PackageBorderColor #475569
+skinparam PackageFontColor #1E3A5F
+skinparam ComponentBackgroundColor #FFFFFF
+skinparam ComponentBorderColor #1E3A5F
+skinparam ComponentFontColor #111827
+skinparam DatabaseBackgroundColor #FFFFFF
+skinparam DatabaseBorderColor #1E3A5F
+skinparam DatabaseFontColor #111827
+skinparam shadowing false
+skinparam linetype ortho
+
+package "Interfaces & Services" {
+  [Typer CLI\nitera_lab_report.interfaces.cli] as CLI
+  [Textual TUI\nitera_lab_report.interfaces.tui] as TUI
+  [Official MCP Server\nitera_lab_report.interfaces.mcp] as MCP
+  [Typed Python SDK\nitera_lab_report.interfaces.sdk] as SDK
+  [Authority HTTP/ASGI\nitera_lab_report.services.authority] as AUTH_SVC
+  [Stateless Worker\nitera_lab_report.services.worker] as WORK_SVC
+}
+
+package "Application, Governance & Verification" {
+  [AuthorityService\nitera_lab_report.application] as APP
+  [Gates G0-G6\nitera_lab_report.governance] as GATES
+  [PdfSvgDocumentVerifier\nitera_lab_report.verification] as VERIFIER
+}
+
+package "Ports & Versioned Contracts" {
+  [CommandRequest / ResultEnvelope\nitera_lab_report.contracts] as CONTRACTS
+  [Store / Pipeline / Isolation / Transport\nitera_lab_report.ports] as PORTS
+}
+
+package "Pure Functional Domain Core" {
+  [CanonicalState, DAG, Scopes,\nSemantic IR, Knowledge, Upcasters\nitera_lab_report.domain] as DOMAIN
+}
+
+package "Outbound Adapters & Plugins" {
+  [SQLiteEventStore + Backup\nitera_lab_report.adapters.persistence] as SQLITE
+  [CasProtectedStore\nProtectedRef + Erasure Barrier] as CAS
+  [TypstRendererAdapter + PDF Ingestor\nitera_lab_report.adapters.rendering / pdf] as TYPST
+  [PlantUmlSvgAdapter + ZIP Packager\nitera_lab_report.adapters.diagrams / packaging] as PACK
+  [PluginRegistry + BubblewrapSandboxRunner\nitera_lab_report.plugins (CN, DB, OOP)] as PLUGINS
+}
+
+database "SQLite WAL + CAS Blobs\n(Authority Owned Only)" as STORAGE
+
+CLI --> SDK
+TUI --> SDK
+MCP --> SDK
+SDK --> APP
+AUTH_SVC --> APP
+WORK_SVC --> AUTH_SVC : Bearer Auth + TLS
+
+APP --> CONTRACTS
+APP --> PORTS
+GATES --> DOMAIN
+VERIFIER --> PORTS
+CONTRACTS --> DOMAIN
+PORTS --> DOMAIN
+
+SQLITE ..|> PORTS
+CAS ..|> PORTS
+TYPST ..|> PORTS
+PACK ..|> PORTS
+PLUGINS ..|> PORTS
+
+APP --> SQLITE
+APP --> CAS
+WORK_SVC --> PLUGINS
+PLUGINS --> TYPST
+PLUGINS --> PACK
+SQLITE --> STORAGE
+CAS --> STORAGE
+
+@enduml

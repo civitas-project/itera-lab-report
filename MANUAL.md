@@ -1,8 +1,8 @@
-# LAPRAK Manual: Architecture, Operations, and Reference
+# itera-lab-report Manual: Architecture, Operations, and Reference
 
 <!-- @gov:MANUAL-HEADER -->
 > **Framework:** Diátaxis (Tutorials, How-Tos, Explanations, Reference) + Progressive Disclosure (ISO/IEC/IEEE 26514:2022)
-> **Package:** `laprak` `0.1.0a1` (CPython 3.14, `AGPL-3.0-only`)
+> **Package:** `itera-lab-report` (`itera_lab_report`) `0.1.0a1` (CPython 3.14, `AGPL-3.0-only`)
 > **Audience:** Students/Operators, Course Plugin Maintainers, MCP Agent Integrators, Auditors
 
 ---
@@ -23,7 +23,7 @@
 
 ### 1. Core Mental Model
 
-Every state change in `laprak` moves through one transactional Authority (`AuthorityService` / `AuthorityRuntime`):
+Every state change in `itera-lab-report` moves through one transactional Authority (`AuthorityService` / `AuthorityRuntime`):
 
 ```text
 [CLI / TUI / MCP / SDK]
@@ -37,7 +37,7 @@ Every state change in `laprak` moves through one transactional Authority (`Autho
 [Typst --root] ─▶ [PdfSvgDocumentVerifier] ─▶ [DeterministicZipPackager] ─▶ dist/<id>.zip
 ```
 
-No CLI flag, TUI action, or external MCP agent edits the canonical SQLite database or CAS directory directly. All actors submit revision-checked commands and receive typed `ResultEnvelope` outcomes plus deterministic `ExitCode` statuses.
+No CLI flag, TUI action, or external MCP agent edits the canonical SQLite database or CAS directory directly. Every actor submits revision-checked commands and receives typed `ResultEnvelope` outcomes plus deterministic `ExitCode` statuses.
 
 ### 2. Five-Minute Runnable Quickstart
 
@@ -46,28 +46,32 @@ No CLI flag, TUI action, or external MCP agent edits the canonical SQLite databa
 uv sync --locked --all-groups
 
 # 2. Inspect host runtime, Typst, SQLite, bubblewrap, and keyring readiness
-uv run --locked laprak version --json
-uv run --locked laprak doctor --json
+uv run --locked itera-lab-report version --json
+uv run --locked itera-lab-report doctor --json
 
-# 3. Initialize SQLite + CAS store under local .laprak directory
-uv run --locked laprak init --workspace-id ws_main --json
+# 3. Initialize SQLite + CAS store under local .itera-lab-report directory
+uv run --locked itera-lab-report init --workspace-id ws_main --json
 
 # 4. Create semester, course, and lab report hierarchy
-uv run --locked laprak workspace semester-add --workspace-id ws_main --semester-id sem_2026_1 --label "2026-1" --expected-ws-rev 1 --json
-uv run --locked laprak workspace course-add --semester-id sem_2026_1 --course-id crs_db --course-key database --academic-policy allowed --json
-uv run --locked laprak report create --course-id crs_db --report-id mod8_rep --module-id mod8 --json
+uv run --locked itera-lab-report workspace semester-add --workspace-id ws_main --semester-id sem_2026_1 --label "2026-1" --expected-ws-rev 1 --json
+uv run --locked itera-lab-report workspace course-add --semester-id sem_2026_1 --course-id crs_db --course-key database --academic-policy allowed --json
+uv run --locked itera-lab-report report create --course-id crs_db --report-id mod8_rep --module-id mod8 --json
 
-# 5. Compile verified PDF + ZIP output through composite produce pipeline
-uv run --locked laprak produce --report-id mod8_rep --title "DML Lanjut: UPDATE dan DELETE" --json
+# 5. Compile verified PDF + ZIP output with explicit student cover metadata
+uv run --locked itera-lab-report produce \
+  --report-id mod8_rep \
+  --title "DML Lanjut: UPDATE dan DELETE" \
+  --student-name "Nama Mahasiswa" \
+  --student-nim "123140000" \
+  --assistant "Asisten Praktikum" \
+  --json
 ```
 
-### 3. Host Diagnostics Interpretation (`laprak doctor`)
+### 3. Host Diagnostics Interpretation (`itera-lab-report doctor`)
 
-`laprak doctor --json` probes required and optional host tools using `HostSystemProbe`:
-- **Required locally**<br>
-  `runtime.cpython` (`3.14.x`), `persistence.sqlite`, `toolchain.uv`, and `toolchain.typst` (`typst 0.15.1`). Missing any of these exits with `EXECUTION_FAILURE` (`5`).
-- **Security & optional checks**<br>
-  `security.isolation.tier2` tests live `bwrap --unshare-all --cap-drop ALL --clearenv`; `security.keyring` warns and fails closed if `keyring.backends.fail.Keyring` is active; `ocr.tesseract`, `pdf.pdftotext`, `course.oop.javac`, and `diagrams.plantuml` report non-fatal `PASS` or `WARN` readiness.
+`itera-lab-report doctor --json` probes required and optional host tools through `HostSystemProbe`:
+- Required local tools (`runtime.cpython` `3.14.x`, `persistence.sqlite`, `toolchain.uv`, and `toolchain.typst` `typst 0.15.1`) exit with `EXECUTION_FAILURE` (`5`) if absent.
+- Security and optional checks verify live `bwrap --unshare-all --cap-drop ALL --clearenv` (`security.isolation.tier2`), warn and fail closed when `keyring.backends.fail.Keyring` is active (`security.keyring`), and report `PASS` or `WARN` readiness for `ocr.tesseract`, `pdf.pdftotext`, `course.oop.javac`, and `diagrams.plantuml`.
 
 ---
 
@@ -75,29 +79,26 @@ uv run --locked laprak produce --report-id mod8_rep --title "DML Lanjut: UPDATE 
 
 ### 1. Built-In Course Plugin Roster
 
-`laprak plugin list --json` enumerates three verified candidate plugins from `src/laprak/plugins/builtins/`:
+`itera-lab-report plugin list --json` enumerates three verified candidate plugins from `src/itera_lab_report/plugins/builtins/`:
 
 | Plugin ID | Course Key | Tier | Paper | Verified Automated Capabilities | External / Manual Dependency |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `laprak.course.computer_networks` | `computer-networks` | `tier_0_native` | ISO B5 (`176x250mm`) | `verify_vlsm` subnet containment, overlap check, host capacity, OSPF wildcard verification via `ipaddress` | Cisco Packet Tracer simulator captures require manual evidence (`BLK-SIMULATOR-PT`) |
-| `laprak.course.database` | `database` | `tier_1_isolated` | ISO B5 (`176x250mm`) | `verify_sql` static forbidden-statement screen + isolated SQLite schema/query execution inside `bwrap` | Live institutional MariaDB/PostgreSQL server queries use manual/authorized evidence |
-| `laprak.course.object_oriented_programming` | `object-oriented-programming` | `tier_1_isolated` | ISO A4 (`210x297mm`) | `compile_run_java` (`javac`/`java` inside `bwrap`), `render_uml_svg` offline SVG generator, root `.java` ZIP bundling | Requires host OpenJDK `>=17`; visual inspections still validate diagram legibility |
+| `itera_lab_report.course.computer_networks` | `computer-networks` | `tier_0_native` | ISO B5 (`176x250mm`) | `verify_vlsm` subnet containment, overlap check, host capacity, OSPF wildcard verification via `ipaddress` | Cisco Packet Tracer simulator captures require manual evidence (`BLK-SIMULATOR-PT`) |
+| `itera_lab_report.course.database` | `database` | `tier_1_isolated` | ISO B5 (`176x250mm`) | `verify_sql` static forbidden-statement screen + isolated SQLite schema/query execution inside `bwrap` | Live institutional MariaDB/PostgreSQL server queries use manual/authorized evidence |
+| `itera_lab_report.course.object_oriented_programming` | `object-oriented-programming` | `tier_1_isolated` | ISO A4 (`210x297mm`) | `compile_run_java` (`javac`/`java` inside `bwrap`), `render_uml_svg` offline SVG generator, root `.java` ZIP bundling | Requires host OpenJDK `>=17`; visual inspections still validate diagram legibility |
 
-### 2. B5 & A4 Template Standards (`src/laprak/resources/templates/`)
+### 2. B5 & A4 Template Standards (`src/itera_lab_report/resources/templates/`)
 
-- **Shared ISO B5 Template (`b5.typ`)**<br>
-  Serves `computer-networks` and `database` courses with `25.4mm` (`72pt`) margins, Garamond/Liberation Serif `12pt` body prose (`leading: 0.75em`, `spacing: 0.75em`), centered `18pt` bold level-1 section headings, symmetric cover title banner (`top-edge: "bounds", bottom-edge: "bounds"`), proportional inline monospace (`0.90em` scaling cleanly inside both `8.5pt` summary boxes and `12pt` prose with non-breaking code spacing), and clean left-aligned tables (`par(justify: false, leading: 0.55em)`).
-- **ISO A4 OOP Template (`a4.typ`)**<br>
-  Configured with `210x297mm` geometry, `72.89pt` top / `72pt` side-bottom margins, proportional `0.90em` inline monospace, and `output-figure` / `comparison-table` helpers.
-- **Proprietary Font & Logo Policy**<br>
-  Package wheels exclude third-party proprietary fonts and institutional PNG logos (`NOTICE`). Pass explicit host font directories (`font_dirs`) and cleared asset paths when rendering official reports locally.
+- Shared ISO B5 template (`b5.typ`) serves `computer-networks` and `database` courses with `25.4mm` (`72pt`) margins, Garamond/Liberation Serif `12pt` body prose (`leading: 0.75em`, `spacing: 0.75em`), centered `18pt` bold H1 headings, symmetric cover title banner (`top-edge: "bounds", bottom-edge: "bounds"`), proportional inline monospace (`0.90em` scaling cleanly inside `8.5pt` summary boxes and `12pt` prose), and left-aligned tables (`par(justify: false, leading: 0.55em)`).
+- ISO A4 OOP template (`a4.typ`) sets `210x297mm` page geometry, `72.89pt` top / `72pt` side-bottom margins, proportional `0.90em` inline monospace, and `output-figure` / `comparison-table` helpers.
+- Published wheels exclude third-party proprietary fonts and institutional PNG logos (`NOTICE`), so pass explicit host font directories (`font_dirs`) and cleared asset paths when rendering institutional reports locally.
 
 ### 3. PDF Source Ingestion & Prompt-Injection Isolation
 
 Extract page-linked source fragments from module PDFs via `PdfPlumberPyPdfiumIngestor`:
 
 ```bash
-uv run --locked laprak source ingest-pdf ./modul.pdf --source-id mod_08 --version 1.0.0 --json
+uv run --locked itera-lab-report source ingest-pdf ./modul.pdf --source-id mod_08 --version 1.0.0 --json
 ```
 
 Pages with `< 25` extracted characters trigger OCR fallback (`pytesseract`) if `tesseract` is available, or flag `low_coverage_pages` and `ocr_unavailable_pages` explicitly. Every fragment sets `untrusted_data_only=True` so instructions embedded inside PDF text cannot escalate privileges or trigger shell actions.
@@ -111,17 +112,17 @@ Pages with `< 25` extracted characters trigger OCR fallback (`pytesseract`) if `
 Check projection watermark consistency with event replay:
 
 ```bash
-uv run --locked laprak service status --json
+uv run --locked itera-lab-report service status --json
 ```
 
 Start the FastAPI Authority HTTP(S) server:
 
 ```bash
 # Local loopback only (development / local worker)
-uv run --locked laprak service start --host 127.0.0.1 --port 8765
+uv run --locked itera-lab-report service start --host 127.0.0.1 --port 8765
 
 # Remote interface requires explicit TLS certificate and private key (fails closed otherwise)
-uv run --locked laprak service start --host 0.0.0.0 --port 8443 --tls-cert cert.pem --tls-key key.pem
+uv run --locked itera-lab-report service start --host 0.0.0.0 --port 8443 --tls-cert cert.pem --tls-key key.pem
 ```
 
 ### 2. Projection Recovery, Lease Sweep, and CAS Garbage Collection
@@ -129,8 +130,8 @@ uv run --locked laprak service start --host 0.0.0.0 --port 8443 --tls-cert cert.
 Rebuild relational projections from the append-only SQLite `events` table, expire stale worker leases, and dry-run or apply pin-aware CAS GC:
 
 ```bash
-uv run --locked laprak service recover --json
-uv run --locked laprak service recover --apply-gc --json
+uv run --locked itera-lab-report service recover --json
+uv run --locked itera-lab-report service recover --apply-gc --json
 ```
 
 ### 3. Consistent Online Backup & Erasure-Safe Restore
@@ -138,49 +139,50 @@ uv run --locked laprak service recover --apply-gc --json
 Create an online SQLite + CAS snapshot excluding erased `ProtectedRef` objects:
 
 ```bash
-uv run --locked laprak service backup ./backups/snap_01 --json
+uv run --locked itera-lab-report service backup ./backups/snap_01 --json
 ```
 
 Restore verifying every SHA-256 digest in `backup_manifest.json` while preserving host `erasure_barriers` and `proj_erased_refs` so restored snapshots never resurrect previously deleted PII:
 
 ```bash
-uv run --locked laprak service restore ./backups/snap_01 --json
+uv run --locked itera-lab-report service restore ./backups/snap_01 --json
 ```
 
-### 4. Textual Operator Console (`laprak tui`)
+### 4. Textual Operator Console (`itera-lab-report tui`)
 
 Launch the keyboard-driven operator TUI for monitoring tasks, resolving Decision Inbox entries, and viewing gaps:
 
 ```bash
-uv run --locked laprak tui --report-id mod8_rep
+uv run --locked itera-lab-report tui --report-id mod8_rep
 ```
 
-Keybindings (`LaprakOperatorApp`):
+Keybindings (`IteraLabReportOperatorApp`):
 - `1`, `2`, `3`: Switch among `Tasks & Gates`, `Decision Inbox`, and `Gaps & Blockers` tabs.
 - `r`: Reload canonical overview and clear `[STALE WATERMARK]` warnings after background revisions advance.
-- `a`: Approve the top pending Decision Inbox item at its exact captured `base_revisions`.
+- `a` / `d`: Resolve the highlighted row in `Decision Inbox` with its primary (`opts[0]`) or secondary/reject (`opts[1]`) option at its captured `base_revisions`.
+- `t`: Toggle between high-contrast dark and light themes (`DESIGN.md`).
 - `x`: Clear status alert banner.
 - `q`: Exit console.
 
 Stale approvals made behind an advancing projection watermark return `REVISION_CONFLICT` cleanly without overwriting state.
 
-### 5. Official MCP Server (`laprak mcp`)
+### 5. Official MCP Server (`itera-lab-report mcp`)
 
 Expose Authority-governed workflow tools to external agents over stdio or TLS-guarded HTTP:
 
 ```bash
-uv run --locked laprak mcp stdio
-uv run --locked laprak mcp http --host 127.0.0.1 --port 8765
+uv run --locked itera-lab-report mcp stdio
+uv run --locked itera-lab-report mcp http --host 127.0.0.1 --port 8765
 ```
 
-Registered MCP tools (`create_laprak_mcp_server`):
-1. `laprak_get_report_overview`: Budget-bounded summary with coverage ratio, open gaps, pending decisions, tasks, watermark, and incremental event deltas (`changes_since_position`).
-2. `laprak_list_tasks`: Ordered DAG task states and readiness markers.
-3. `laprak_list_gaps`: Tracked academic, evidence, and execution gaps.
-4. `laprak_list_decisions`: Pending and resolved Decision Inbox entries with `base_revisions`.
-5. `laprak_record_gap`: Persist an explicit gap against a report.
-6. `laprak_open_decision`: Open a revision-anchored decision prompt.
-7. `laprak_submit_command`: Submit any strict `CommandRequest` (`CommandKind`) subject to identical policy and revision checks.
+Registered MCP tools (`create_itera_lab_report_mcp_server`):
+1. `itera_lab_report_get_report_overview`: Budget-bounded summary with coverage ratio, open gaps, pending decisions, tasks, watermark, and incremental event deltas (`changes_since_position`).
+2. `itera_lab_report_list_tasks`: Ordered DAG task states and readiness markers.
+3. `itera_lab_report_list_gaps`: Tracked academic, evidence, and execution gaps.
+4. `itera_lab_report_list_decisions`: Pending and resolved Decision Inbox entries with `base_revisions`.
+5. `itera_lab_report_record_gap`: Persist an explicit gap against a report.
+6. `itera_lab_report_open_decision`: Open a revision-anchored decision prompt.
+7. `itera_lab_report_submit_command`: Submit any strict `CommandRequest` (`CommandKind`) subject to identical policy and revision checks.
 
 ---
 
@@ -204,18 +206,18 @@ When Authority issues an `OperationIntent`, workers claim a unique `attempt_id` 
 - Exact SVG `viewBox` dimensions matching ISO B5 or A4 within `1.5pt` per page.
 - Page-1 cover anchor deviations (`expected_anchors_p1`) within declared tolerances.
 - Raster bitmap rendering via `pypdfium2` (`first` and `last` pages).
-- Required embedded font families, margin overflow bounds (`pdfplumber`), and forbidden template placeholders.
+- Required embedded font families, margin overflow bounds (`pdfplumber`), and forbidden placeholders (`[REAL DATA`, `000000000`, `Operator Output`, and template dummy headings).
 Finally, `DeterministicZipPackager` normalizes ZIP timestamps/permissions and verifies SHA-256 PDF parity and zero leaked internal paths.
 
 ---
 
 ## Part V: Technical Reference Appendix
 
-### Appendix A: CLI Command Tree (`laprak`)
+### Appendix A: CLI Command Tree (`itera-lab-report`)
 
 | Command Group | Subcommands | Primary Function |
 | :--- | :--- | :--- |
-| Root (`laprak`) | `version`, `doctor`, `init`, `produce`, `tui` | System diagnostics, store initialization, composite build, interactive TUI |
+| Root (`itera-lab-report`) | `version`, `doctor`, `init`, `produce`, `tui` | System diagnostics, store initialization, composite build, interactive TUI |
 | `service` | `status`, `recover`, `backup`, `restore`, `start` | Authority projection health, rebuild/GC, erasure-safe backup/restore, HTTP(S) server |
 | `workspace` | `create`, `semester-add`, `course-add` | Scope creation and academic policy binding (`allowed`, `unknown`, `prohibited`) |
 | `report` | `create`, `status`, `transition` | Report initialization, coverage summary, lifecycle transitions |
@@ -227,7 +229,7 @@ Finally, `DeterministicZipPackager` normalizes ZIP timestamps/permissions and ve
 | `profile` | `doctor` | Alias for host environment readiness probe |
 | `mcp` | `stdio`, `http` | Official MCP SDK transports (`http` enforces TLS off loopback) |
 
-### Appendix B: Deterministic Exit Codes (`laprak.domain.errors.ExitCode`)
+### Appendix B: Deterministic Exit Codes (`itera_lab_report.domain.errors.ExitCode`)
 
 | Exit Code | Enum Name | Mapped Domain Errors |
 | :---: | :--- | :--- |
@@ -239,7 +241,7 @@ Finally, `DeterministicZipPackager` normalizes ZIP timestamps/permissions and ve
 | `6` | `UNKNOWN_OUTCOME` | Interrupted non-idempotent side effect pending reconciliation |
 | `7` | `CANCELLED` | Operator/system cancellation |
 
-### Appendix C: Multi-Stage Verification Gates (`laprak.governance.gates.GateKind`)
+### Appendix C: Multi-Stage Verification Gates (`itera_lab_report.governance.gates.GateKind`)
 
 | Gate | Stage | Enforced Checks |
 | :--- | :--- | :--- |
@@ -253,7 +255,7 @@ Finally, `DeterministicZipPackager` normalizes ZIP timestamps/permissions and ve
 
 ### Appendix D: Assurance Index & Known Blockers
 
-Full requirements (`AC-01`..`AC-12`), invariants (`I-01`..`I-78`), audit resolutions (`AUD-01`..`AUD-15`), legacy provenance, and hardware benchmarks are recorded in:
+Recorded acceptance groups (`AC-01`..`AC-12`), invariants (`I-01`..`I-78`), audit resolutions (`AUD-01`..`AUD-15`), legacy provenance, and hardware benchmarks live in:
 - [docs/assurance/traceability.md](docs/assurance/traceability.md)
 - [docs/assurance/conformance_matrix.md](docs/assurance/conformance_matrix.md)
 - [docs/assurance/blockers.md](docs/assurance/blockers.md)

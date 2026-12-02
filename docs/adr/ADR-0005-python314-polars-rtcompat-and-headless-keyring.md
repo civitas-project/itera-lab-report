@@ -13,7 +13,7 @@ Preflight probing on the target host (`Intel Core i5-3320M CPU @ 2.60GHz`, Void 
 ## Decision
 
 1. Specify `polars[rtcompat]` inside the optional `academic` extra in `pyproject.toml`, keeping `academic` optional and never imported by core.
-2. Probe `keyring.get_keyring()` explicitly in `laprak doctor` and credential adapters; fail closed when `fail.Keyring` or `null.Keyring` is active rather than falling back to plaintext storage, while allowing explicit scoped non-persisted credentials (or `0600` protected token paths in explicitly configured headless profiles).
+2. Probe `keyring.get_keyring()` explicitly in `itera-lab-report doctor` and credential adapters; fail closed when `fail.Keyring` or `null.Keyring` is active rather than falling back to plaintext storage, while allowing explicit scoped non-persisted credentials (or `0600` protected token paths in explicitly configured headless profiles).
 
 ## Consequences
 

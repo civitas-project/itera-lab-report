@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING
 import pytest
 from PIL import Image, ImageDraw
 
-from laprak.adapters.packaging import DeterministicZipPackager
-from laprak.adapters.pdf import PdfPlumberPyPdfiumIngestor
-from laprak.adapters.persistence import CasProtectedStore, SQLiteEventStore
-from laprak.adapters.rendering import TypstRendererAdapter
-from laprak.application.authority_service import AuthorityService
-from laprak.contracts import CommandRequest, ResultStatus
-from laprak.domain import (
+from itera_lab_report.adapters.packaging import DeterministicZipPackager
+from itera_lab_report.adapters.pdf import PdfPlumberPyPdfiumIngestor
+from itera_lab_report.adapters.persistence import CasProtectedStore, SQLiteEventStore
+from itera_lab_report.adapters.rendering import TypstRendererAdapter
+from itera_lab_report.application.authority_service import AuthorityService
+from itera_lab_report.contracts import CommandRequest, ResultStatus
+from itera_lab_report.domain import (
     AcademicPolicyStatus,
     CommandKind,
     DomainError,
@@ -27,7 +27,7 @@ from laprak.domain import (
     RiskTier,
     canonical_sha256_hex,
 )
-from laprak.domain.ir import (
+from itera_lab_report.domain.ir import (
     CitationNode,
     CodeBlockNode,
     DocumentMetadata,
@@ -47,25 +47,25 @@ from laprak.domain.ir import (
     semantic_doc_to_canonical_json,
     validate_semantic_document,
 )
-from laprak.domain.knowledge import (
+from itera_lab_report.domain.knowledge import (
     ClaimRecord,
     VariableDerivation,
     evaluate_decimal_formula,
 )
-from laprak.governance import (
+from itera_lab_report.governance import (
     GateVerdictStatus,
     evaluate_document_gate,
     evaluate_final_package_gate,
     evaluate_semantic_gate,
 )
-from laprak.infrastructure.clock import UuidIdGenerator
-from laprak.verification import PdfSvgDocumentVerifier
+from itera_lab_report.infrastructure.clock import UuidIdGenerator
+from itera_lab_report.verification import PdfSvgDocumentVerifier
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from laprak.domain.state import CanonicalState
+    from itera_lab_report.domain.state import CanonicalState
 
 
 class _TestClock:
@@ -267,7 +267,6 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
     ingested = ingestor.ingest_pdf(pdf_path, source_id="mod_syn_e2e", version="1.0")
     frag_map = {f.fragment_id: f for f in ingested.fragments}
 
-    # Authority setup
     db_path = tmp_path / "authority.db"
     store = SQLiteEventStore(db_path, wal_mode=True)
     cas = CasProtectedStore(tmp_path / "cas", db_path)
@@ -342,7 +341,6 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         content_type="application/json",
     )
 
-    # Add and complete task
     assert (
         svc.submit_command(
             CommandRequest(
@@ -647,7 +645,7 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
     )
     assert g4_verdict.result == GateVerdictStatus.PASS
 
-    # Negative I-29 test: compile a valid Typst PDF that overflows margin -> verifier MUST FAIL!
+    # Negative margin overflow check expects verifier failure.
     bad_typ = tmp_path / "overflow_test" / "main.typ"
     bad_typ.parent.mkdir(parents=True, exist_ok=True)
     bad_typ.write_text(
@@ -672,7 +670,7 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         ).returncode
         == 0
     )
-    from laprak.ports.pipeline import TypstRenderArtifact
+    from itera_lab_report.ports.pipeline import TypstRenderArtifact
 
     bad_art = TypstRenderArtifact(
         pdf_path=bad_pdf,
@@ -704,7 +702,6 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
     assert pkg_res.pdf_digest_verified is True
     assert pkg_res.privacy_exclusion_verified is True
 
-    # Complete task & transition report to verification_pending
     for cid, kind, revs, payload in [
         (
             "op_i",
