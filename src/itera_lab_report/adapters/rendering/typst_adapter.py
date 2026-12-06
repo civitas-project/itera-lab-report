@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from itera_lab_report.domain.state import EvidenceRecord
 
 _TYPST_TIMEOUT_SECONDS = 30.0
-_TYPST_MARKUP_SPECIAL = set(r"\#$@<> *_`[]~=")
+_TYPST_MARKUP_SPECIAL = set(r"\#$@<>*_`[]~=")
 
 
 def escape_typst_markup(text: str) -> str:
@@ -174,6 +174,13 @@ class TypstRendererAdapter:
 
         common_flags = ["--root", str(build_root), *font_flags]
         clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        # VIS-011: per-user fonts (profiles allow_local_user_font_dirs) live
+        # under $HOME/.local/share/fonts; without HOME the Typst subprocess
+        # cannot see them and institutional primaries silently fall back,
+        # unlike a direct `typst compile` in the operator's shell.
+        for _var in ("HOME", "XDG_DATA_HOME"):
+            if os.environ.get(_var):
+                clean_env[_var] = os.environ[_var]
 
         res_pdf = subprocess.run(  # noqa: S603
             [typst_exe, "compile", *common_flags, str(main_typ), str(output_pdf)],
@@ -262,6 +269,11 @@ class TypstRendererAdapter:
             lines.append(f"  margin-left: {template.margin_left_pt:.2f}pt,")
             lines.append(f"  margin-right: {template.margin_right_pt:.2f}pt,")
             lines.append(f"  body-size: {template.min_body_font_pt:.2f}pt,")
+            lines.append(
+                '  body-font: ("'
+                + escape_typst_string(template.body_font_family)
+                + '", "Times New Roman", "Liberation Serif", "DejaVu Serif"),'
+            )
             if "assets/logos/logo-itera.png" in asset_by_ref:
                 lines.append('  logo-itera: "/assets/logos/logo-itera.png",')
             lines.append(")")
@@ -292,6 +304,11 @@ class TypstRendererAdapter:
             lines.append(f"  margin-top: {template.margin_top_pt:.2f}pt,")
             lines.append(f"  margin-bottom: {template.margin_bottom_pt:.2f}pt,")
             lines.append(f"  body-size: {template.min_body_font_pt:.2f}pt,")
+            lines.append(
+                '  body-font: ("'
+                + escape_typst_string(template.body_font_family)
+                + '", "Garamond", "Liberation Serif", "DejaVu Serif"),'
+            )
             lines.append(f"  leading-em: {template.line_leading_em:.2f}em,")
             lines.append(f"  spacing-em: {template.paragraph_spacing_em:.2f}em,")
             if "assets/logos/logo-itera.png" in asset_by_ref:

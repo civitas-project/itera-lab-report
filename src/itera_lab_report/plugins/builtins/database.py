@@ -72,7 +72,7 @@ def database_template_config(
             "margin_right_pt": 72.0,
             "max_table_width_mm": 125.0,
             "min_body_font_pt": 12.0,
-            "body_font_family": "Liberation Serif",
+            "body_font_family": "Garamond",
             "line_leading_em": 0.75,
             "paragraph_spacing_em": 0.75,
             "required_sections": ("summary", "documentation", "tools", "tasks", "references"),

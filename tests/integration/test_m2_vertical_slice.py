@@ -157,6 +157,16 @@ def _b5_template(*, margin_left_pt: float = 72.0):
 
 
 @pytest.mark.integration
+def test_typst_markup_escape_keeps_spaces_as_word_separators() -> None:
+    # A backslash-space in Typst markup is a line break, so spaces must
+    # pass through literally; only true markup specials stay escaped.
+    from itera_lab_report.adapters.rendering.typst_adapter import escape_typst_markup
+
+    assert escape_typst_markup("satu dua tiga empat") == "satu dua tiga empat"
+    assert escape_typst_markup("a*b_c #x") == r"a\*b\_c \#x"
+
+
+@pytest.mark.integration
 def test_pdf_ingestion_coverage_and_untrusted_isolation(tmp_path: Path) -> None:
     pdf_path = _build_synthetic_module_pdf(tmp_path)
     ingestor = PdfPlumberPyPdfiumIngestor()

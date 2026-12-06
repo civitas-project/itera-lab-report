@@ -269,10 +269,25 @@ class PdfSvgDocumentVerifier:
                 body_start = 2 if template.paper_format == "A4" else 3
                 if pnum >= body_start:
                     pw = float(page.width)
-                    left_bound = max(0.0, template.margin_left_pt - 2.0)
-                    right_bound = pw - max(0.0, template.margin_right_pt - 2.0)
-                    body_top = template.margin_top_pt - 2.0
-                    body_bottom = float(page.height) - template.margin_bottom_pt + 2.0
+                    # 3pt measurement tolerance: Typst justified lines end
+                    # ~2.4pt past the nominal margin edge in extracted
+                    # glyph boxes, so a 2pt bound rejects valid documents.
+                    left_bound = max(0.0, template.margin_left_pt - 3.0)
+                    right_bound = pw - max(0.0, template.margin_right_pt - 3.0)
+                    body_top = template.margin_top_pt - 3.0
+                    body_bottom = float(page.height) - template.margin_bottom_pt + 3.0
+                    # VIS-008: a body page with no words and no images inside
+                    # the body zone is an accidental blank page (running
+                    # header/footer text alone does not count as content).
+                    _body_words = page.extract_words() or []
+                    _has_body_word = any(
+                        body_top <= float(w["top"]) <= body_bottom for w in _body_words
+                    )
+                    _has_body_image = any(
+                        body_top <= float(img.get("top", 0.0)) <= body_bottom for img in page.images
+                    )
+                    if not _has_body_word and not _has_body_image:
+                        errors.append(f"Page {pnum} is a blank body page")
                     for word in page.extract_words() or []:
                         wx0 = float(word["x0"])
                         wx1 = float(word["x1"])

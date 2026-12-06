@@ -99,15 +99,24 @@ def test_verifier_detects_pdf_svg_page_count_mismatch(tmp_path: Path) -> None:
 
 @pytest.mark.conformance
 def test_verifier_font_check_uses_fonts_actually_in_pdf(tmp_path: Path) -> None:
+    from itera_lab_report.verification.document_verifier import embedded_font_names
+
     tpl, art = _render(tmp_path)
     verifier = PdfSvgDocumentVerifier()
     # DejaVu Sans is installed system-wide (typst fonts lists it) but the document
-    # is rendered in Liberation Serif: installed != used must fail.
+    # body is rendered in a serif face: installed != used must fail.
     report = verifier.verify(art, tpl, required_font_families=("DejaVu Sans",))
     assert "DejaVu Sans" in report.missing_fonts, report.missing_fonts
     assert report.passed is False
-    # The font actually used in the PDF satisfies the requirement.
-    report_ok = verifier.verify(art, tpl, required_font_families=("Liberation Serif",))
+    # The serif face actually embedded satisfies the requirement. Which one
+    # that is depends on the host (VIS-011: per-user Garamond now resolves
+    # in production renders; hosts without it fall back to Liberation Serif),
+    # so derive the expectation from the PDF's embedded programs instead of
+    # pinning one host's fallback.
+    embedded = embedded_font_names(art.pdf_path)
+    body_family = "Garamond" if "garamond" in embedded else "Liberation Serif"
+    assert body_family.lower().replace(" ", "") in embedded, embedded
+    report_ok = verifier.verify(art, tpl, required_font_families=(body_family,))
     assert report_ok.missing_fonts == (), report_ok.missing_fonts
 
 
@@ -372,4 +381,6 @@ def test_verifier_embedded_font_detection_on_real_pdf(tmp_path: Path) -> None:
 
     _tpl, art = _render(tmp_path)
     embedded = embedded_font_names(art.pdf_path)
-    assert "liberationserif" in embedded, embedded
+    # Serif body face actually embedded (host-dependent per VIS-011:
+    # Garamond where per-user fonts resolve, Liberation Serif otherwise).
+    assert embedded & {"garamond", "liberationserif", "dejavuserif"}, embedded

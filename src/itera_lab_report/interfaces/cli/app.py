@@ -38,6 +38,7 @@ from itera_lab_report.infrastructure.bootstrap import (
 )
 from itera_lab_report.infrastructure.probes import HostSystemProbe
 from itera_lab_report.interfaces.sdk import IteraLabReportClient
+from itera_lab_report.interfaces.sdk.client import required_font_families_for_template
 from itera_lab_report.plugins.builtins.computer_networks import (
     computer_networks_template_config,
 )
@@ -49,6 +50,7 @@ from itera_lab_report.plugins.builtins.object_oriented_programming import (
 if TYPE_CHECKING:
     from itera_lab_report.domain.scopes import CourseInstance, Report
     from itera_lab_report.domain.state import CanonicalState
+    from itera_lab_report.ports.pipeline import DocumentVerificationReport
 
 app = typer.Typer(
     name="itera-lab-report",
@@ -659,6 +661,42 @@ _COURSE_DISPLAY_NAMES = {
 }
 
 
+_LOGO_ASSET_NAMES = ("logo-itera.png", "logo-fti.png", "logo-if.png")
+
+
+def stage_logo_assets(logo_dir: Path | None) -> dict[str, bytes]:
+    """VIS-003: stage cleared institutional cover logos from a local directory.
+
+    Only the three cover-logo file names the templates consume are read;
+    anything else in the directory is ignored. Logos are never bundled in
+    the distribution — the operator supplies cleared local assets.
+    """
+    if logo_dir is None:
+        return {}
+    if not logo_dir.is_dir():
+        raise DomainError("NOT_FOUND", f"Logo directory not found: {logo_dir}")
+    staged: dict[str, bytes] = {}
+    for name in _LOGO_ASSET_NAMES:
+        candidate = logo_dir / name
+        if candidate.is_file():
+            staged[f"assets/logos/{name}"] = candidate.read_bytes()
+    if not staged:
+        raise DomainError(
+            "VALIDATION_ERROR",
+            f"Logo directory {logo_dir} contains none of {_LOGO_ASSET_NAMES}",
+        )
+    return staged
+
+
+def verification_failure_reasons(report: DocumentVerificationReport) -> tuple[str, ...]:
+    """Human-readable failure reasons; missing fonts are named explicitly."""
+    reasons: list[str] = [f"Missing font: {name}" for name in report.missing_fonts]
+    reasons.extend(report.placeholder_violations)
+    reasons.extend(report.overflow_violations)
+    reasons.extend(report.errors)
+    return tuple(reasons) if reasons else ("Rendered document failed verification gate",)
+
+
 def _produce_canonical_report(
     cli: IteraLabReportClient,
     *,
@@ -670,6 +708,9 @@ def _produce_canonical_report(
     assistant: str,
     out_dir: Path,
     paper_format: str = "B5",
+    font_dirs: tuple[Path, ...] = (),
+    logo_dir: Path | None = None,
+    strict_fonts: bool = False,
 ) -> dict[str, object]:
     """Render the canonical report from event-sourced state and publish failure-atomically.
 
@@ -741,16 +782,19 @@ def _produce_canonical_report(
             build_root=staging_root / "build",
             output_pdf=staging_root / f"{report_id}.pdf",
             output_svg_dir=staging_root / "svg",
-            staged_assets={},
+            staged_assets=stage_logo_assets(logo_dir),
             student_display_fields={"name": student_name, "nim": student_nim},
+            font_dirs=font_dirs,
         )
-        ver = cli.bundle.doc_verifier.verify(artifact, tpl)
+        ver = cli.bundle.doc_verifier.verify(
+            artifact,
+            tpl,
+            required_font_families=required_font_families_for_template(
+                tpl, strict_fonts=strict_fonts
+            ),
+        )
         if not ver.passed:
-            reasons = ver.placeholder_violations or ver.overflow_violations or ver.errors
-            reason_text = (
-                "; ".join(reasons) if reasons else "Rendered document failed verification gate"
-            )
-            raise DomainError("VALIDATION_ERROR", reason_text)
+            raise DomainError("VALIDATION_ERROR", "; ".join(verification_failure_reasons(ver)))
         pkg = cli.bundle.zip_packager.package(
             pdf_path=artifact.pdf_path,
             output_zip=staging_root / f"{report_id}.zip",
@@ -834,8 +878,29 @@ def produce_cmd(
     ] = "[REAL DATA: ASSISTANT]",
     out_dir: Annotated[Path, typer.Option("--out-dir")] = Path("./dist"),
     paper_format: Annotated[str, typer.Option("--paper-format")] = "B5",
+    font_dir: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--font-dir",
+            help="Local font directory for Typst (repeatable).",
+        ),
+    ] = None,
+    logo_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--logo-dir",
+            help="Directory holding cleared logo-itera.png/logo-fti.png/logo-if.png assets.",
+        ),
+    ] = None,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
     *,
+    strict_fonts: Annotated[
+        bool,
+        typer.Option(
+            "--strict-fonts",
+            help="Require the template body font family to be embedded (institutional mode).",
+        ),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Composite render -> SVG/margin verification -> ZIP packager pipeline (canonical)."""
@@ -853,6 +918,9 @@ def produce_cmd(
             assistant=assistant,
             out_dir=out_resolved,
             paper_format=paper_format,
+            font_dirs=tuple(font_dir or ()),
+            logo_dir=logo_dir,
+            strict_fonts=strict_fonts,
         )
     except DomainError as exc:
         if json_output:

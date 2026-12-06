@@ -40,6 +40,18 @@ if TYPE_CHECKING:
     from itera_lab_report.ports.transport import AuthorityTransportPort
 
 
+def required_font_families_for_template(
+    template: ComposedTemplate, *, strict_fonts: bool
+) -> tuple[str, ...]:
+    """VIS-002: strict verification requires the template's own body family.
+
+    The required family is derived from the composed template, never
+    hardcoded, so an institutional render that silently fell back to a
+    substitute fails G4 instead of passing under a different family's name.
+    """
+    return (template.body_font_family,) if strict_fonts else ()
+
+
 @dataclass(frozen=True, slots=True)
 class AdaptiveReportOverview:
     """Budget-bounded adaptive projection summarizing readiness, blockers, and event deltas."""
@@ -595,7 +607,9 @@ class IteraLabReportClient:
             ver = self.bundle.doc_verifier.verify(
                 artifact,
                 template,
-                required_font_families=("Liberation Serif",) if strict_fonts else (),
+                required_font_families=required_font_families_for_template(
+                    template, strict_fonts=strict_fonts
+                ),
             )
             packaged = self.bundle.zip_packager.package(
                 pdf_path=artifact.pdf_path,
