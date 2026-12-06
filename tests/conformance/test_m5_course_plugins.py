@@ -101,6 +101,11 @@ def test_computer_networks_plugin_b5_vlsm_overlap_wildcard_and_pdf_render(tmp_pa
     spec_payload = {
         "parent_cidr": "192.0.2.0/24",
         "has_manual_simulator_evidence": True,
+        "simulator_evidence": {
+            "tool": "cisco-packet-tracer",
+            "config_digest": "b" * 64,
+            "screenshot_ref": "pref_sim_m5",
+        },
         "allocations": [
             {
                 "name": "Segment_A",
@@ -255,7 +260,7 @@ def test_database_plugin_b5_sql_static_bwrap_sandbox_and_external_blocker(tmp_pa
     assert res_ok.outcome == "verified", res_ok.diagnostics
     report_json = json.loads(res_ok.output_artifacts["db_sql_report.json"].decode("utf-8"))
     assert report_json["columns"] == ["id", "skor"]
-    assert report_json["rows"] == [["1", "95"], ["2", "88"]]
+    assert report_json["rows"] == [[1, 95], [2, 88]]
 
     # Requesting missing external DBMS daemon must surface BLK-TOOLS-EXTERNAL notice cleanly
     spec_ext = {**spec_ok, "require_external_dbms": "nonexistent_pg_daemon_binary"}

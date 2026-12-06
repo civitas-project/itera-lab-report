@@ -212,3 +212,5 @@ class CapabilityOperation(StrEnum):
     DECISION_RESOLVE = "decision_resolve"
     REPORT_FINALIZE = "report_finalize"
     PROTECTED_ERASE = "protected_erase"
+    REPORT_READ = "report_read"
+    GATE_VERDICT_RECORD = "gate_verdict_record"

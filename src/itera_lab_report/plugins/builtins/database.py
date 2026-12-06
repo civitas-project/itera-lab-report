@@ -6,7 +6,7 @@ import json
 import re
 import shutil
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from itera_lab_report.contracts.worker import PluginManifestContract, PluginTier, ResourceLimits
 from itera_lab_report.domain.ir import ComposedTemplate, TemplateLayer, compose_template_config
@@ -48,7 +48,7 @@ class SqlVerificationResult:
     passed: bool
     table_names: tuple[str, ...]
     query_columns: tuple[str, ...]
-    query_rows: tuple[tuple[str, ...], ...]
+    query_rows: tuple[tuple[JsonValue, ...], ...]
     diagnostics: tuple[str, ...]
     external_dbms_notice: str | None = None
 
@@ -98,12 +98,49 @@ def database_template_config(
     )
 
 
+def _strip_sql_strings_and_comments(sql_script: str) -> str:
+    """Blank out string literals, quoted identifiers, and comments for static scans."""
+    out: list[str] = []
+    i = 0
+    n = len(sql_script)
+    while i < n:
+        ch = sql_script[i]
+        nxt = sql_script[i + 1] if i + 1 < n else ""
+        if ch == "-" and nxt == "-":
+            nl = sql_script.find("\n", i)
+            i = n if nl == -1 else nl
+            out.append(" ")
+            continue
+        if ch == "/" and nxt == "*":
+            end = sql_script.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            out.append(" ")
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            while i < n:
+                if sql_script[i] == quote:
+                    if i + 1 < n and sql_script[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append("''" if quote == "'" else '""')
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def analyze_sql_static(sql_script: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Inspect SQL statically for forbidden directives, table definitions, and balance."""
     diags: list[str] = []
-    if _FORBIDDEN_SQL_RE.search(sql_script):
+    stripped = _strip_sql_strings_and_comments(sql_script)
+    if _FORBIDDEN_SQL_RE.search(stripped):
         diags.append("Forbidden ATTACH/DETACH/LOAD_EXTENSION directive detected")
-    if sql_script.count("(") != sql_script.count(")"):
+    if stripped.count("(") != stripped.count(")"):
         diags.append("Unbalanced parentheses in SQL script")
     tables = tuple(_CREATE_TABLE_RE.findall(sql_script))
     if tables and "PRIMARY KEY" not in sql_script.upper():
@@ -120,6 +157,14 @@ def verify_sql_in_sandbox(
     require_external_dbms: str | None = None,
 ) -> SqlVerificationResult:
     """Execute SQL inside isolated bubblewrap Python ``:memory:`` SQLite instance."""
+    if not ddl_and_seed_sql.strip() or not verification_query.strip():
+        return SqlVerificationResult(
+            passed=False,
+            table_names=(),
+            query_columns=(),
+            query_rows=(),
+            diagnostics=("Empty SQL specification: DDL/seed and verification query are required",),
+        )
     combined = f"{ddl_and_seed_sql}\n{verification_query}"
     tables, static_diags = analyze_sql_static(combined)
     if any("Forbidden" in d or "Unbalanced" in d for d in static_diags):
@@ -133,23 +178,31 @@ def verify_sql_in_sandbox(
 
     ext_notice: str | None = None
     if require_external_dbms is not None:
-        has_client = shutil.which(require_external_dbms) is not None
-        if not has_client:
-            ext_notice = (
-                f"BLK-TOOLS-EXTERNAL: External DBMS binary {require_external_dbms!r} absent; "
-                "manual execution proof required when MySQL/PostgreSQL dialect is mandatory"
-            )
+        # SQLite execution never proves MySQL/PostgreSQL execution, and the mere
+        # presence of a client binary proves nothing either. An explicit external
+        # execution artifact is required; until then this is a hard blocker.
+        _ = shutil.which(require_external_dbms)
+        ext_notice = (
+            f"BLK-TOOLS-EXTERNAL: dialect {require_external_dbms!r} execution is not proven "
+            "by SQLite sandbox run or client binary presence; staged external execution "
+            "evidence is required"
+        )
 
     runner_code = (
         "import json, sqlite3, sys\n"
+        "MAX_ROWS = 10000\n"
         "payload = json.loads(sys.stdin.read())\n"
         "conn = sqlite3.connect(':memory:')\n"
         "conn.execute('PRAGMA foreign_keys = ON')\n"
         "conn.executescript(payload['ddl'])\n"
         "cur = conn.execute(payload['query'])\n"
         "cols = [d[0] for d in (cur.description or [])]\n"
-        "rows = [[str(c) for c in row] for row in cur.fetchall()]\n"
-        "print(json.dumps({'cols': cols, 'rows': rows}))\n"
+        "fetched = cur.fetchmany(MAX_ROWS + 1)\n"
+        "truncated = len(fetched) > MAX_ROWS\n"
+        "def cell(v):\n"
+        "    return {'blob_hex': v.hex()} if isinstance(v, (bytes, bytearray)) else v\n"
+        "rows = [[cell(c) for c in row] for row in fetched[:MAX_ROWS]]\n"
+        "print(json.dumps({'cols': cols, 'rows': rows, 'truncated': truncated}))\n"
     )
     payload_bytes = json.dumps({"ddl": ddl_and_seed_sql, "query": verification_query}).encode(
         "utf-8"
@@ -175,14 +228,21 @@ def verify_sql_in_sandbox(
 
     parsed = json.loads(res.stdout.decode("utf-8"))
     cols = tuple(str(c) for c in parsed.get("cols", []))
-    rows = tuple(tuple(str(cell) for cell in r) for r in parsed.get("rows", []))
-    passed = ext_notice is None and not any("Forbidden" in d for d in static_diags)
+    raw_rows: list[list[object]] = parsed.get("rows", [])
+    rows = tuple(tuple(cast("JsonValue", cell) for cell in r) for r in raw_rows)
+    truncated = bool(parsed.get("truncated", False))
+    extra_diags: tuple[str, ...] = (
+        ("Verification query result exceeded row cap; result truncated",) if truncated else ()
+    )
+    passed = (
+        ext_notice is None and not truncated and not any("Forbidden" in d for d in static_diags)
+    )
     return SqlVerificationResult(
         passed=passed,
         table_names=tables,
         query_columns=cols,
         query_rows=rows,
-        diagnostics=static_diags,
+        diagnostics=(*static_diags, *extra_diags),
         external_dbms_notice=ext_notice,
     )
 
@@ -207,7 +267,7 @@ def handle_db_plugin(ctx: PluginInvocationContext) -> PluginExecutionResult:
     raw = json.loads(spec_path.read_text(encoding="utf-8"))
     res = verify_sql_in_sandbox(
         ddl_and_seed_sql=str(raw.get("ddl", "")),
-        verification_query=str(raw.get("query", "SELECT 1")),
+        verification_query=str(raw.get("query", "")),
         sandbox=ctx.sandbox,
         work_dir=ctx.work_dir,
         require_external_dbms=(

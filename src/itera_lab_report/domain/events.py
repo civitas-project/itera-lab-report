@@ -40,12 +40,14 @@ class EventKind(StrEnum):
     NODES_INVALIDATED = "NodesInvalidated"
     OPERATION_INTENT_CREATED = "OperationIntentCreated"
     ATTEMPT_CLAIMED = "AttemptClaimed"
+    ATTEMPT_HEARTBEAT = "AttemptHeartbeat"
     ATTEMPT_OUTCOME_RECORDED = "AttemptOutcomeRecorded"
     ATTEMPT_RECONCILED = "AttemptReconciled"
     EVIDENCE_ATTACHED = "EvidenceAttached"
     REPORT_TRANSITIONED = "ReportTransitioned"
     REPORT_FINALIZED = "ReportFinalized"
     PROTECTED_PAYLOAD_ERASED = "ProtectedPayloadErased"
+    GATE_VERDICT_RECORDED = "GateVerdictRecorded"
 
 
 @dataclass(frozen=True, slots=True)

@@ -70,6 +70,11 @@ class AttemptRecord:
     input_fingerprint: str
     state: AttemptState
     invalidated_reason: str | None = None
+    actor_ref: str = ""
+    worker_id: str = ""
+    lease_expires_at_utc: str = ""
+    spec_sha256: str = ""
+    artifact_ref_ids: tuple[str, ...] = ()
 
 
 def find_cycle_path(
@@ -141,32 +146,30 @@ def compute_ready_task_ids(
     for edge in edges:
         preds_by_dep.setdefault(edge.dependent_id, []).append(edge)
 
+    # O04: precompute the blocked set once instead of scanning every gap
+    # per task (was O(tasks x gaps) via _has_open_hard_blocker).
+    blocked_task_ids: set[TaskId] = set()
+    hard_open_gap_ids: set[GapId] = set()
+    for gap in gaps.values():
+        if gap.status == GapStatus.OPEN and gap.severity == GapSeverity.HARD_BLOCKER:
+            hard_open_gap_ids.add(gap.gap_id)
+            blocked_task_ids.update(gap.impacted_task_ids)
+    if hard_open_gap_ids:
+        for node in nodes.values():
+            if hard_open_gap_ids.intersection(node.blocking_gap_ids):
+                blocked_task_ids.add(node.task_id)
+
     ready: list[TaskId] = []
     for task_id in sorted(nodes):
         node = nodes[task_id]
         if node.state not in (TaskState.PENDING, TaskState.STALE):
             continue
-        if _has_open_hard_blocker(task_id, node, gaps):
+        if task_id in blocked_task_ids:
             continue
         required_edges = [e for e in preds_by_dep.get(task_id, ()) if e.required]
         if all(nodes[e.predecessor_id].state == TaskState.VERIFIED for e in required_edges):
             ready.append(task_id)
     return tuple(ready)
-
-
-def _has_open_hard_blocker(
-    task_id: TaskId,
-    node: TaskNode,
-    gaps: dict[GapId, GapRecord],
-) -> bool:
-    for gap in gaps.values():
-        if (
-            gap.status == GapStatus.OPEN
-            and gap.severity == GapSeverity.HARD_BLOCKER
-            and (task_id in gap.impacted_task_ids or gap.gap_id in node.blocking_gap_ids)
-        ):
-            return True
-    return False
 
 
 @dataclass(frozen=True, slots=True)

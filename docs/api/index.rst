@@ -19,6 +19,18 @@ Core Domain & Contracts
 .. automodule:: itera_lab_report.domain.upcasters
    :members:
 
+.. automodule:: itera_lab_report.domain.values
+   :members:
+
+.. automodule:: itera_lab_report.adapters.transport.auth
+   :members:
+
+.. automodule:: itera_lab_report.adapters.transport.server
+   :members:
+
+.. autoclass:: threading.Event
+   :members:
+
 .. automodule:: itera_lab_report.contracts.diagnostics
    :members:
 

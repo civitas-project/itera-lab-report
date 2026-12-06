@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from itera_lab_report.domain.errors import DomainError
@@ -30,6 +31,8 @@ from itera_lab_report.ports.pipeline import TypstRenderArtifact
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    from itera_lab_report.domain.state import EvidenceRecord
 
 _TYPST_TIMEOUT_SECONDS = 30.0
 _TYPST_MARKUP_SPECIAL = set(r"\#$@<> *_`[]~=")
@@ -92,11 +95,17 @@ class TypstRendererAdapter:
         student_display_fields: Mapping[str, str],
         font_dirs: tuple[Path, ...] = (),
         ignore_system_fonts: bool = False,
+        known_evidences: Mapping[str, EvidenceRecord] | None = None,
+        known_claim_ids: frozenset[str] = frozenset(),
     ) -> TypstRenderArtifact:
         """Validate Semantic IR, stage isolated assets, compile PDF and SVGs."""
         registered_exts = frozenset(self._extension_renderers.keys())
         violations = validate_semantic_document(
-            doc, template, registered_extensions=registered_exts
+            doc,
+            template,
+            known_evidences=known_evidences or MappingProxyType({}),
+            known_claim_ids=known_claim_ids,
+            registered_extensions=registered_exts,
         )
         if violations:
             raise DomainError("VALIDATION_ERROR", "; ".join(violations))
@@ -104,6 +113,16 @@ class TypstRendererAdapter:
         typst_exe = self._typst_bin or shutil.which("typst")
         if typst_exe is None:
             raise DomainError("EXECUTION_FAILURE", "Typst executable not found in PATH")
+
+        resolved_build_root = build_root.resolve()
+        if resolved_build_root in (Path("/"), Path.home().resolve(), Path.cwd().resolve()):
+            raise DomainError(
+                "SECURITY_ERROR", f"Refusing unsafe build_root: {resolved_build_root}"
+            )
+        if output_pdf.resolve().is_relative_to(resolved_build_root) or (
+            resolved_build_root == output_svg_dir.resolve()
+        ):
+            raise DomainError("SECURITY_ERROR", "build_root must not contain renderer outputs")
 
         if build_root.exists():
             shutil.rmtree(build_root)
@@ -123,6 +142,12 @@ class TypstRendererAdapter:
         asset_by_ref: dict[str, str] = {}
         for rel_str, raw_bytes in staged_assets.items():
             rel = _validate_safe_relpath(rel_str)
+            rel_posix = rel.as_posix()
+            if rel_posix == "main.typ" or rel_posix.startswith("template/"):
+                raise DomainError(
+                    "SECURITY_ERROR",
+                    f"Staged asset path is reserved for renderer internals: {rel_str!r}",
+                )
             dest = (build_root / rel).resolve()
             if not dest.is_relative_to(build_root.resolve()):
                 raise DomainError("SECURITY_ERROR", f"Escaped build_root: {rel_str!r}")

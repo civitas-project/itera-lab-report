@@ -53,6 +53,29 @@ class DecisionRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class GateVerdictRecord:
+    """Durable, revision/artifact-bound gate verdict (G0-G6).
+
+    Recorded only through the authority-controlled RECORD_GATE_VERDICT command;
+    the verifier identity is the authenticated command actor, never a
+    caller-supplied claim. ``verifier_type`` distinguishes deterministic
+    evaluation and independent human review from mere manual attestation.
+    """
+
+    verdict_id: str
+    report_id: str
+    gate: str
+    target_id: str
+    target_revision: int
+    method: str
+    verifier_identity: str
+    verifier_type: str
+    artifact_digest: str
+    result: str
+    diagnostics: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceRecord:
     """Typed provenance-linked evidence record pointing to protected CAS storage."""
 
@@ -64,6 +87,7 @@ class EvidenceRecord:
     protected_ref: ProtectedRef
     verified: bool
     lineage_parent_id: EvidenceId | None = None
+    verifier_type: str = "manual_attestation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +104,9 @@ class OperationIntent:
     next_fence_token: int = 1
     completed_attempt_id: AttemptId | None = None
     completed: bool = False
+    spec_sha256: str = ""
+    plugin_id: str = ""
+    plugin_hash: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,5 +155,8 @@ class CanonicalState:
         default_factory=lambda: MappingProxyType({})
     )
     releases: Mapping[str, ReleaseRecord] = field(default_factory=lambda: MappingProxyType({}))
+    gate_verdicts: Mapping[str, GateVerdictRecord] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     erased_ref_ids: frozenset[str] = frozenset()
     last_commit_position: int = 0

@@ -121,6 +121,18 @@ def verify_vlsm_plan(
     has_manual_simulator_evidence: bool = False,
 ) -> NetworkVerificationReport:
     """Validate VLSM allocations against ``parent_cidr`` without overlaps."""
+    if not allocations:
+        return NetworkVerificationReport(
+            passed=False,
+            parent_cidr=parent_cidr,
+            rows=(),
+            violations=("VLSM plan is empty: at least one allocation is required",),
+            external_simulator_blocker=(
+                None
+                if has_manual_simulator_evidence
+                else "BLK-TOOLS-EXTERNAL: manual simulator evidence missing"
+            ),
+        )
     try:
         parent_net = ipaddress.IPv4Network(parent_cidr, strict=True)
     except ValueError as exc:
@@ -143,12 +155,6 @@ def verify_vlsm_plan(
             violations.append(
                 f"Subnet {alloc.name!r} ({net}) falls outside parent block {parent_net}"
             )
-        for prev_alloc, prev_net in parsed_nets:
-            if net.overlaps(prev_net):
-                violations.append(
-                    f"Subnet overlap between {alloc.name!r} ({net}) "
-                    f"and {prev_alloc.name!r} ({prev_net})"
-                )
         parsed_nets.append((alloc, net))
 
         hosts_cap = max(0, net.num_addresses - 2) if net.prefixlen <= 30 else net.num_addresses
@@ -181,6 +187,25 @@ def verify_vlsm_plan(
             )
         )
 
+    # O05: sorted interval sweep — report every overlapping pair in
+    # O(n log n + k) instead of pairwise O(n^2) comparisons. Intervals are
+    # sorted by network address; an active interval whose broadcast precedes
+    # the current network start can never overlap later starts.
+    ordered_nets = sorted(
+        parsed_nets, key=lambda item: (int(item[1].network_address), int(item[1].broadcast_address))
+    )
+    active: list[tuple[VlsmAllocation, ipaddress.IPv4Network]] = []
+    for alloc, net in ordered_nets:
+        active = [
+            item for item in active if int(item[1].broadcast_address) >= int(net.network_address)
+        ]
+        for prev_alloc, prev_net in active:
+            violations.append(
+                f"Subnet overlap between {alloc.name!r} ({net}) "
+                f"and {prev_alloc.name!r} ({prev_net})"
+            )
+        active.append((alloc, net))
+
     sim_blocker = (
         None
         if has_manual_simulator_evidence
@@ -196,6 +221,20 @@ def verify_vlsm_plan(
         violations=tuple(violations),
         external_simulator_blocker=sim_blocker,
     )
+
+
+def _simulator_evidence_sufficient(evidence: object) -> bool:
+    """Require concrete simulator evidence, not a bare attestation flag."""
+    if isinstance(evidence, dict):
+        tool = str(evidence.get("tool", "")).strip()
+        has_artifact_ref = any(
+            isinstance(evidence.get(k), str) and str(evidence.get(k)).strip()
+            for k in ("config_digest", "screenshot_ref", "config_ref", "evidence_ref")
+        )
+        return bool(tool) and has_artifact_ref
+    if isinstance(evidence, str):
+        return bool(evidence.strip())
+    return False
 
 
 def handle_cn_plugin(ctx: PluginInvocationContext) -> PluginExecutionResult:
@@ -223,7 +262,10 @@ def handle_cn_plugin(ctx: PluginInvocationContext) -> PluginExecutionResult:
         )
         for item in raw.get("allocations", [])
     ]
-    has_manual = bool(raw.get("has_manual_simulator_evidence", False))
+    # A bare boolean attestation is not simulator evidence: require concrete
+    # staged evidence content (tool + config/screenshot references).
+    sim_evidence = raw.get("simulator_evidence")
+    has_manual = _simulator_evidence_sufficient(sim_evidence)
     report = verify_vlsm_plan(parent_cidr, allocs, has_manual_simulator_evidence=has_manual)
     out_bytes = json.dumps(
         {

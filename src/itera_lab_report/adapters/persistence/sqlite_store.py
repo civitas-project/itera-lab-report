@@ -6,11 +6,12 @@ import contextlib
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
+import uuid
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from itera_lab_report.domain.decisions import decide
+from itera_lab_report.domain.decisions import authorize_dedup_replay, decide
 from itera_lab_report.domain.errors import DomainError
 from itera_lab_report.domain.events import EventEnvelope, EventKind
 from itera_lab_report.domain.ids import ProtectedRef, ProtectionDomain, SchemaVersion
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from itera_lab_report.domain.commands import CommandEnvelope
     from itera_lab_report.ports.clock import IdGeneratorPort
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 _DDL_STATEMENTS: tuple[str, ...] = (
     """
@@ -71,12 +72,13 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS command_dedup (
         scope_ref TEXT NOT NULL,
         command_id TEXT NOT NULL,
+        actor_ref TEXT NOT NULL DEFAULT '',
         payload_hash TEXT NOT NULL,
         committed_revisions_json TEXT NOT NULL,
         projection_watermark INTEGER NOT NULL,
         events_json TEXT NOT NULL,
         result_json TEXT NOT NULL,
-        PRIMARY KEY (scope_ref, command_id)
+        PRIMARY KEY (scope_ref, command_id, actor_ref)
     )
     """,
     """
@@ -87,7 +89,9 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         size_bytes INTEGER NOT NULL,
         content_type TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('staged', 'committed', 'quarantined', 'erased')),
-        created_at_utc TEXT NOT NULL
+        created_at_utc TEXT NOT NULL,
+        staged_by_actor TEXT NOT NULL DEFAULT '',
+        staged_scope_ref TEXT NOT NULL DEFAULT ''
     )
     """,
     """
@@ -102,7 +106,15 @@ _DDL_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS snapshot_pinned_refs (
         snapshot_id TEXT NOT NULL,
         ref_id TEXT NOT NULL,
+        created_at_utc TEXT NOT NULL DEFAULT '',
+        owner_pid INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (snapshot_id, ref_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS storage_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     )
     """,
     """
@@ -268,6 +280,21 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         ref_id TEXT PRIMARY KEY
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS proj_gate_verdicts (
+        verdict_id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL,
+        gate TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_revision INTEGER NOT NULL,
+        method TEXT NOT NULL,
+        verifier_identity TEXT NOT NULL,
+        verifier_type TEXT NOT NULL,
+        artifact_digest TEXT NOT NULL,
+        result TEXT NOT NULL,
+        diagnostics_json TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -280,6 +307,16 @@ def _extract_protected_refs(payload: Mapping[str, JsonValue]) -> list[ProtectedR
             dom = val.get("domain")
             if isinstance(ref_id, str) and isinstance(dom, str):
                 refs.append(ProtectedRef(ref_id=ref_id, domain=ProtectionDomain(dom)))
+    # CRIT-02: attempt artifacts are real ProtectedRefs too — they must pass
+    # the same staged/exists/integrity validation, never caller-invented ids.
+    artifacts = payload.get("artifact_refs")
+    if isinstance(artifacts, tuple):
+        for val in artifacts:
+            if isinstance(val, Mapping):
+                ref_id = val.get("ref_id")
+                dom = val.get("domain")
+                if isinstance(ref_id, str) and isinstance(dom, str):
+                    refs.append(ProtectedRef(ref_id=ref_id, domain=ProtectionDomain(dom)))
     return refs
 
 
@@ -401,9 +438,13 @@ class SQLiteEventStore:
         self._db_path = db_path
         self._cas_store = cas_store
         self._wal_mode = wal_mode
+        # Page size for snapshot replay pagination (tests may shrink it to
+        # prove multi-page coverage without inserting a million rows).
+        self.replay_page_size = 10000
         self._lock = threading.Lock()
         self._cached_pos = 0
         self._cached_state = CanonicalState()
+        self._cached_identity: str | None = None
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_schema()
 
@@ -419,6 +460,53 @@ class SQLiteEventStore:
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
+    @staticmethod
+    def _migrate_dedup_actor_binding(conn: sqlite3.Connection) -> None:
+        """Rebuild command_dedup with actor binding (schema v2), preserving rows.
+
+        Historical rows recover their actor from the committing event's
+        causation link; rows whose actor cannot be recovered keep '' and can
+        never be replayed (fail-closed).
+        """
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(command_dedup)").fetchall()}
+        if "actor_ref" in cols:
+            return
+        conn.execute(
+            """
+            CREATE TABLE command_dedup_v2 (
+                scope_ref TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                actor_ref TEXT NOT NULL DEFAULT '',
+                payload_hash TEXT NOT NULL,
+                committed_revisions_json TEXT NOT NULL,
+                projection_watermark INTEGER NOT NULL,
+                events_json TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                PRIMARY KEY (scope_ref, command_id, actor_ref)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO command_dedup_v2 (
+                scope_ref, command_id, actor_ref, payload_hash,
+                committed_revisions_json, projection_watermark, events_json, result_json
+            )
+            SELECT d.scope_ref, d.command_id,
+                   COALESCE(
+                       (SELECT e.actor_ref FROM events e
+                        WHERE e.causation_id = d.command_id
+                        ORDER BY e.commit_position ASC LIMIT 1),
+                       ''
+                   ),
+                   d.payload_hash, d.committed_revisions_json, d.projection_watermark,
+                   d.events_json, d.result_json
+            FROM command_dedup d
+            """
+        )
+        conn.execute("DROP TABLE command_dedup")
+        conn.execute("ALTER TABLE command_dedup_v2 RENAME TO command_dedup")
+
     def _initialize_schema(self) -> None:
         conn = self._connect()
         try:
@@ -427,6 +515,37 @@ class SQLiteEventStore:
             conn.execute("BEGIN IMMEDIATE")
             for stmt in _DDL_STATEMENTS:
                 conn.execute(stmt)
+            self._migrate_dedup_actor_binding(conn)
+            # Pin-owner columns for abandoned-snapshot-pin recovery (closure C3).
+            pin_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(snapshot_pinned_refs)")
+            }
+            if "created_at_utc" not in pin_cols:
+                conn.execute(
+                    "ALTER TABLE snapshot_pinned_refs "
+                    "ADD COLUMN created_at_utc TEXT NOT NULL DEFAULT ''"
+                )
+            if "owner_pid" not in pin_cols:
+                conn.execute(
+                    "ALTER TABLE snapshot_pinned_refs "
+                    "ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0"
+                )
+            ref_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(protected_refs)")}
+            if "staged_by_actor" not in ref_cols:
+                conn.execute(
+                    "ALTER TABLE protected_refs ADD COLUMN staged_by_actor TEXT NOT NULL DEFAULT ''"
+                )
+            if "staged_scope_ref" not in ref_cols:
+                conn.execute(
+                    "ALTER TABLE protected_refs "
+                    "ADD COLUMN staged_scope_ref TEXT NOT NULL DEFAULT ''"
+                )
+            # Durable storage identity: distinguishes DB generations for the
+            # incremental state cache (U1). Assigned once per database file.
+            conn.execute(
+                "INSERT OR IGNORE INTO storage_meta (key, value) VALUES ('storage_identity', ?)",
+                (uuid.uuid4().hex,),
+            )
             row = conn.execute(
                 "SELECT version FROM schema_migrations WHERE version = ?",
                 (_SCHEMA_VERSION,),
@@ -451,7 +570,28 @@ class SQLiteEventStore:
         finally:
             conn.close()
 
+    def storage_identity(self) -> str:
+        """Durable identity of this database generation (U1 cache key)."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM storage_meta WHERE key = 'storage_identity'"
+            ).fetchone()
+            return str(row["value"]) if row is not None else ""
+        finally:
+            conn.close()
+
     def _load_state_locked(self, conn: sqlite3.Connection) -> CanonicalState:
+        # U1: a different DB generation (restore/external replacement) must
+        # never reuse cached state keyed only by commit position.
+        id_row = conn.execute(
+            "SELECT value FROM storage_meta WHERE key = 'storage_identity'"
+        ).fetchone()
+        identity = str(id_row["value"]) if id_row is not None else ""
+        if self._cached_identity is not None and identity != self._cached_identity:
+            self._cached_pos = 0
+            self._cached_state = CanonicalState()
+        self._cached_identity = identity
         max_row = conn.execute(
             "SELECT COALESCE(MAX(commit_position), 0) AS m FROM events"
         ).fetchone()
@@ -474,12 +614,19 @@ class SQLiteEventStore:
         return state
 
     def _validate_refs_locked(
-        self, conn: sqlite3.Connection, referenced_refs: list[ProtectedRef]
+        self,
+        conn: sqlite3.Connection,
+        referenced_refs: list[ProtectedRef],
+        *,
+        actor_ref: str = "",
+        expected_scope: str = "",
     ) -> dict[str, str]:
+        from itera_lab_report.domain.scopes import scope_matches
+
         ref_shas: dict[str, str] = {}
         for pref in referenced_refs:
             ref_row = conn.execute(
-                "SELECT domain, sha256_hex, status FROM protected_refs WHERE ref_id = ?",
+                "SELECT * FROM protected_refs WHERE ref_id = ?",
                 (pref.ref_id,),
             ).fetchone()
             if ref_row is None or str(ref_row["domain"]) != pref.domain.value:
@@ -497,6 +644,22 @@ class SQLiteEventStore:
                 raise DomainError(
                     "BLOB_CORRUPTED",
                     f"ProtectedRef {pref.ref_id!r} is quarantined",
+                )
+            # Transport-staged refs are bound to the staging actor/scope;
+            # trusted internal staging (empty binding) is unconstrained.
+            keys = set(ref_row.keys())
+            staged_by = str(ref_row["staged_by_actor"]) if "staged_by_actor" in keys else ""
+            if staged_by and actor_ref and staged_by != actor_ref:
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"ProtectedRef {pref.ref_id!r} was staged by {staged_by!r}, not {actor_ref!r}",
+                )
+            staged_scope = str(ref_row["staged_scope_ref"]) if "staged_scope_ref" in keys else ""
+            if staged_scope and expected_scope and not scope_matches(staged_scope, expected_scope):
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"ProtectedRef {pref.ref_id!r} was staged for scope "
+                    f"{staged_scope!r}, not {expected_scope!r}",
                 )
             ref_shas[pref.ref_id] = str(ref_row["sha256_hex"])
         return ref_shas
@@ -565,17 +728,105 @@ class SQLiteEventStore:
             SELECT payload_hash, committed_revisions_json, projection_watermark,
                    events_json, result_json
             FROM command_dedup
-            WHERE scope_ref = ? AND command_id = ?
+            WHERE scope_ref = ? AND command_id = ? AND actor_ref = ?
             """,
-            (command.scope_ref, command.command_id),
+            (command.scope_ref, command.command_id, command.actor_ref),
         ).fetchone()
+        current_state = self._load_state_locked(conn)
         if dedup_row is not None:
+            # A cached result is never an authorization bypass: reauthorize
+            # the exact original action (scope/operation/risk/principal/role)
+            # against current policy (closure C4, B10). A surviving unrelated
+            # grant does not authorize replay.
+            authorize_dedup_replay(current_state, command, occurred_at_utc=occurred_at_utc)
             res = _deserialize_dedup_result(command, dedup_row, incoming_hash)
             conn.execute("COMMIT")
             return res, self._cached_pos, self._cached_state
 
-        ref_shas = self._validate_refs_locked(conn, referenced_refs)
-        current_state = self._load_state_locked(conn)
+        expected_scope = ""
+
+        def _scope_of(rep_id: object) -> str:
+            rep_rec = current_state.reports.get(str(rep_id)) if isinstance(rep_id, str) else None
+            if rep_rec is None:
+                return ""
+            return (
+                f"ws/{rep_rec.workspace_id}/sem/{rep_rec.semester_id}/"
+                f"course/{rep_rec.course_instance_id}/report/{rep_rec.report_id}"
+            )
+
+        if command.command_kind.value in ("SubmitAttemptOutcome", "ReconcileAttempt"):
+            att_id = command.payload.get("attempt_id")
+            att = current_state.attempts.get(str(att_id)) if isinstance(att_id, str) else None
+            if att is not None and att.operation_id in current_state.operations:
+                expected_scope = _scope_of(current_state.operations[att.operation_id].report_id)
+        elif command.command_kind.value in (
+            "AttachEvidence",
+            "FinalizeReport",
+            "RecordGateVerdict",
+        ):
+            expected_scope = _scope_of(command.payload.get("report_id"))
+        elif command.command_kind.value == "IssueOperationIntent":
+            task_id_raw = command.payload.get("task_id")
+            task_rec = (
+                current_state.tasks.get(str(task_id_raw)) if isinstance(task_id_raw, str) else None
+            )
+            if task_rec is not None:
+                expected_scope = _scope_of(task_rec.report_id)
+        ref_shas = self._validate_refs_locked(
+            conn,
+            referenced_refs,
+            actor_ref=command.actor_ref,
+            expected_scope=expected_scope,
+        )
+        if command.command_kind.value == "FinalizeReport":
+            # IMP-08: refs suppressed only via erasure barriers (no event)
+            # are physically erased in protected_refs; finalization must not
+            # count them as bound evidence even if domain state lacks them.
+            _fin_report = command.payload.get("report_id")
+            if isinstance(_fin_report, str):
+
+                def _ref_physically_live(ref_id: str) -> bool:
+                    _row = conn.execute(
+                        "SELECT status FROM protected_refs WHERE ref_id = ?", (ref_id,)
+                    ).fetchone()
+                    return _row is not None and str(_row["status"]) not in (
+                        "erased",
+                        "quarantined",
+                    )
+
+                # NEW-03: per VERIFIED task, at least one bound ref must be
+                # physically live (accepted-attempt artifact or verified
+                # evidence). Unrelated erased refs elsewhere do not block.
+                for _task in current_state.tasks.values():
+                    if _task.report_id != _fin_report or _task.state.value != "verified":
+                        continue
+                    _candidates: set[str] = {
+                        _ev.protected_ref.ref_id
+                        for _ev in current_state.evidences.values()
+                        if _ev.task_id == _task.task_id and _ev.verified
+                    }
+                    for _att in current_state.attempts.values():
+                        if _att.task_id == _task.task_id and _att.state.value == "accepted":
+                            _candidates.update(_att.artifact_ref_ids)
+                    if not any(_ref_physically_live(_r) for _r in _candidates):
+                        raise DomainError(
+                            "FINALIZATION_BLOCKED",
+                            f"Task {_task.task_id!r} bound evidence is barrier-erased; "
+                            "reverification required",
+                        )
+            pkg_raw = command.payload.get("package_ref")
+            pkg_ref_id = str(pkg_raw.get("ref_id")) if isinstance(pkg_raw, Mapping) else ""
+            claimed_sha = command.payload.get("package_sha256")
+            if (
+                pkg_ref_id
+                and isinstance(claimed_sha, str)
+                and ref_shas.get(pkg_ref_id) is not None
+                and claimed_sha != ref_shas[pkg_ref_id]
+            ):
+                raise DomainError(
+                    "VALIDATION_ERROR",
+                    "package_sha256 does not match the staged package_ref digest",
+                )
         outcome = decide(
             current_state,
             command,
@@ -608,13 +859,14 @@ class SQLiteEventStore:
         conn.execute(
             """
             INSERT INTO command_dedup (
-                scope_ref, command_id, payload_hash, committed_revisions_json,
+                scope_ref, command_id, actor_ref, payload_hash, committed_revisions_json,
                 projection_watermark, events_json, result_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 command.scope_ref,
                 command.command_id,
+                command.actor_ref,
                 incoming_hash,
                 revs_json,
                 last_pos,
@@ -652,6 +904,9 @@ class SQLiteEventStore:
                 "kind": command.command_kind.value,
                 "expected_revisions": dict(command.expected_revisions),
                 "payload": thaw_value(command.payload),
+                "actor_ref": command.actor_ref,
+                "actor_role": command.actor_role.value if command.actor_role is not None else None,
+                "schema_version": str(command.schema_version),
             }
         )
         referenced_refs = _extract_protected_refs(command.payload)
@@ -659,6 +914,12 @@ class SQLiteEventStore:
 
         with self._lock:
             conn = self._connect()
+            # Hold the cross-process CAS lock across disk-integrity check +
+            # commit so a concurrent GC sweep (another process) can never
+            # unlink a blob this transaction is about to reference.
+            cas_stack = contextlib.ExitStack()
+            if self._cas_store is not None:
+                cas_stack.enter_context(self._cas_store.storage_lock())
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 result, last_pos, final_state = self._run_command_tx(
@@ -692,6 +953,7 @@ class SQLiteEventStore:
                 return result
             finally:
                 conn.close()
+                cas_stack.close()
                 if corrupted_ref is not None and self._cas_store is not None:
                     self._cas_store.quarantine_corrupted_ref(corrupted_ref)
 
@@ -701,6 +963,7 @@ class SQLiteEventStore:
         # Clear and rewrite correctness-critical projections deterministically from CanonicalState
         # inside the same atomic write transaction so multi-stream projections never drift.
         for table in (
+            "proj_gate_verdicts",
             "proj_erased_refs",
             "proj_releases",
             "proj_evidences",
@@ -896,28 +1159,108 @@ class SQLiteEventStore:
                     int(rel.reproducibility_intact),
                 ),
             )
-        for rid in sorted(state.erased_ref_ids):
+        for v in state.gate_verdicts.values():
+            conn.execute(
+                "INSERT INTO proj_gate_verdicts (verdict_id, report_id, gate, target_id, "
+                "target_revision, method, verifier_identity, verifier_type, artifact_digest, "
+                "result, diagnostics_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    v.verdict_id,
+                    v.report_id,
+                    v.gate,
+                    v.target_id,
+                    v.target_revision,
+                    v.method,
+                    v.verifier_identity,
+                    v.verifier_type,
+                    v.artifact_digest,
+                    v.result,
+                    json.dumps(list(v.diagnostics)),
+                ),
+            )
+        # Host erasure barriers (CAS-level, possibly post-backup) are unioned
+        # into the projection so a rebuild can never resurrect erased refs.
+        barrier_refs = {
+            str(r[0]) for r in conn.execute("SELECT ref_id FROM erasure_barriers").fetchall()
+        }
+        for rid in sorted(state.erased_ref_ids | barrier_refs):
             conn.execute("INSERT INTO proj_erased_refs (ref_id) VALUES (?)", (rid,))
         conn.execute(
             "UPDATE projection_watermarks SET commit_position = ? WHERE name = 'canonical'",
             (watermark,),
         )
 
+    def _iter_events_snapshot(self, conn: sqlite3.Connection) -> Iterator[EventEnvelope]:
+        """Yield all events in commit order, paginated, inside caller's read tx."""
+        cursor = 0
+        page_size = self.replay_page_size
+        while True:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE commit_position > ? "
+                "ORDER BY commit_position ASC LIMIT ?",
+                (cursor, page_size),
+            ).fetchall()
+            if not rows:
+                return
+            for r in rows:
+                yield _row_to_event(r)
+                cursor = int(r["commit_position"])
+            if len(rows) < page_size:
+                return
+
     def replay_state(self) -> CanonicalState:
-        """Reconstruct full CanonicalState solely from persisted events."""
-        return replay_events(self.list_events(after_position=0, limit=1_000_000))
+        """Reconstruct full CanonicalState solely from persisted events.
+
+        Paginated replay inside one read snapshot: the event log is never
+        silently truncated, and concurrent commits cannot mix generations
+        into the result.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN")
+                state = replay_events(self._iter_events_snapshot(conn))
+                conn.execute("COMMIT")
+            except Exception:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                raise
+            else:
+                return state
+            finally:
+                conn.close()
 
     def list_events(
-        self, *, after_position: int = 0, limit: int = 1000
+        self, *, after_position: int = 0, limit: int = 1000, report_id: str | None = None
     ) -> tuple[EventEnvelope, ...]:
         """Return persisted events ordered by commit_position."""
         conn = self._connect()
         try:
-            rows = conn.execute(
-                "SELECT * FROM events WHERE commit_position > ? "
-                "ORDER BY commit_position ASC LIMIT ?",
-                (after_position, limit),
-            ).fetchall()
+            if report_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE commit_position > ? "
+                    "ORDER BY commit_position ASC LIMIT ?",
+                    (after_position, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE commit_position > ? AND ("
+                    "stream_id = ? "
+                    "OR stream_id = ? "
+                    "OR json_extract(payload_json, '$.report_id') = ? "
+                    "OR (stream_id LIKE 'operation:%' "
+                    "AND json_extract(payload_json, '$.operation_id') IN "
+                    "(SELECT operation_id FROM proj_operations WHERE report_id = ?))"
+                    ") ORDER BY commit_position ASC LIMIT ?",
+                    (
+                        after_position,
+                        f"report:{report_id}",
+                        f"gate:{report_id}",
+                        report_id,
+                        report_id,
+                        limit,
+                    ),
+                ).fetchall()
             return tuple(_row_to_event(r) for r in rows)
         finally:
             conn.close()
@@ -954,48 +1297,272 @@ class SQLiteEventStore:
                 conn.close()
 
     def verify_projections_match_replay(self) -> bool:
-        """Verify persisted projection rows and watermark match fresh event replay."""
-        replayed = self.replay_state()
-        conn = self._connect()
-        try:
-            wm = int(
-                conn.execute(
+        """Verify *every* projection table against a consistent-snapshot replay.
+
+        One read transaction covers both the replay and all projection reads,
+        so concurrent commits cannot produce a mixed-generation verdict.
+        Erased refs are compared against event state union host barriers.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN")
+                replayed = replay_events(self._iter_events_snapshot(conn))
+                wm_row = conn.execute(
                     "SELECT commit_position FROM projection_watermarks WHERE name = 'canonical'"
-                ).fetchone()["commit_position"]
-            )
-            if wm != replayed.last_commit_position:
-                return False
-            rep_rows = conn.execute(
-                "SELECT report_id, state, revision FROM proj_reports ORDER BY report_id"
-            ).fetchall()
-            if len(rep_rows) != len(replayed.reports):
-                return False
-            for r in rep_rows:
-                rep = replayed.reports.get(str(r["report_id"]))
+                ).fetchone()
                 if (
-                    rep is None
-                    or rep.state.value != str(r["state"])
-                    or rep.revision != int(r["revision"])
+                    wm_row is None
+                    or int(wm_row["commit_position"]) != replayed.last_commit_position
                 ):
+                    conn.execute("ROLLBACK")
                     return False
-            task_rows = conn.execute(
-                "SELECT task_id, state, input_fingerprint, revision "
-                "FROM proj_tasks ORDER BY task_id"
-            ).fetchall()
-            if len(task_rows) != len(replayed.tasks):
-                return False
-            for r in task_rows:
-                t = replayed.tasks.get(str(r["task_id"]))
-                if (
-                    t is None
-                    or t.state.value != str(r["state"])
-                    or t.input_fingerprint != str(r["input_fingerprint"])
-                    or t.revision != int(r["revision"])
-                ):
-                    return False
-            return True
-        finally:
-            conn.close()
+
+                def _actual(table: str) -> list[tuple[object, ...]]:
+                    rows = conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
+                    return sorted(
+                        (tuple(r) for r in rows), key=lambda row: tuple(str(x) for x in row)
+                    )
+
+                def _expected(rows: list[tuple[object, ...]]) -> list[tuple[object, ...]]:
+                    return sorted(rows, key=lambda row: tuple(str(x) for x in row))
+
+                barrier_refs = {
+                    str(r[0])
+                    for r in conn.execute("SELECT ref_id FROM erasure_barriers").fetchall()
+                }
+                checks: list[tuple[str, list[tuple[object, ...]]]] = [
+                    (
+                        "proj_workspaces",
+                        [
+                            (ws.workspace_id, ws.owner_actor, ws.active_profile_id, ws.revision)
+                            for ws in replayed.workspaces.values()
+                        ],
+                    ),
+                    (
+                        "proj_semesters",
+                        [
+                            (s.semester_id, s.workspace_id, s.label, s.revision)
+                            for s in replayed.semesters.values()
+                        ],
+                    ),
+                    (
+                        "proj_courses",
+                        [
+                            (
+                                c.course_instance_id,
+                                c.semester_id,
+                                c.workspace_id,
+                                c.course_key,
+                                c.plugin_pin,
+                                c.academic_policy.value,
+                                c.revision,
+                            )
+                            for c in replayed.courses.values()
+                        ],
+                    ),
+                    (
+                        "proj_reports",
+                        [
+                            (
+                                r.report_id,
+                                r.course_instance_id,
+                                r.semester_id,
+                                r.workspace_id,
+                                r.module_id,
+                                r.state.value,
+                                r.template_version,
+                                r.policy_status.value,
+                                r.revision,
+                                r.finalized_manifest_ref,
+                            )
+                            for r in replayed.reports.values()
+                        ],
+                    ),
+                    (
+                        "proj_tasks",
+                        [
+                            (
+                                t.task_id,
+                                t.report_id,
+                                t.kind,
+                                t.state.value,
+                                t.risk.value,
+                                json.dumps(sorted(d.value for d in t.affected_by_dimensions)),
+                                t.input_fingerprint,
+                                json.dumps(list(t.blocking_gap_ids)),
+                                t.active_attempt_id,
+                                t.revision,
+                            )
+                            for t in replayed.tasks.values()
+                        ],
+                    ),
+                    (
+                        "proj_dependencies",
+                        [
+                            (
+                                e.predecessor_id,
+                                e.dependent_id,
+                                int(e.required),
+                                json.dumps(sorted(d.value for d in e.propagates_dimensions)),
+                            )
+                            for e in replayed.edges
+                        ],
+                    ),
+                    (
+                        "proj_gaps",
+                        [
+                            (
+                                g.gap_id,
+                                g.report_id,
+                                g.severity.value,
+                                g.reason,
+                                json.dumps(list(g.impacted_task_ids)),
+                                g.status.value,
+                                int(g.waivable),
+                            )
+                            for g in replayed.gaps.values()
+                        ],
+                    ),
+                    (
+                        "proj_decisions",
+                        [
+                            (
+                                d.decision_id,
+                                d.report_id,
+                                d.prompt,
+                                json.dumps(list(d.options)),
+                                json.dumps(list(d.impacted_task_ids)),
+                                json.dumps(dict(d.base_revisions), sort_keys=True),
+                                d.required_risk.value,
+                                d.expires_at_utc,
+                                d.status.value,
+                                d.selected_option,
+                                d.resolved_by,
+                            )
+                            for d in replayed.decisions.values()
+                        ],
+                    ),
+                    (
+                        "proj_operations",
+                        [
+                            (
+                                op.operation_id,
+                                op.report_id,
+                                op.task_id,
+                                op.capability_name,
+                                json.dumps(
+                                    {
+                                        "ref_id": op.spec_ref.ref_id,
+                                        "domain": op.spec_ref.domain.value,
+                                    }
+                                )
+                                if op.spec_ref is not None
+                                else None,
+                                op.input_fingerprint,
+                                int(op.idempotent),
+                                op.next_fence_token,
+                                op.completed_attempt_id,
+                                int(op.completed),
+                            )
+                            for op in replayed.operations.values()
+                        ],
+                    ),
+                    (
+                        "proj_attempts",
+                        [
+                            (
+                                a.attempt_id,
+                                a.operation_id,
+                                a.task_id,
+                                a.fence_token,
+                                a.input_fingerprint,
+                                a.state.value,
+                                a.invalidated_reason,
+                            )
+                            for a in replayed.attempts.values()
+                        ],
+                    ),
+                    (
+                        "proj_evidences",
+                        [
+                            (
+                                ev.evidence_id,
+                                ev.report_id,
+                                ev.task_id,
+                                ev.evidence_kind,
+                                ev.capture_origin,
+                                json.dumps(
+                                    {
+                                        "ref_id": ev.protected_ref.ref_id,
+                                        "domain": ev.protected_ref.domain.value,
+                                    }
+                                ),
+                                int(ev.verified),
+                                ev.lineage_parent_id,
+                            )
+                            for ev in replayed.evidences.values()
+                        ],
+                    ),
+                    (
+                        "proj_releases",
+                        [
+                            (
+                                rel.release_id,
+                                rel.report_id,
+                                rel.accepted_revision,
+                                json.dumps(
+                                    {
+                                        "ref_id": rel.manifest_ref.ref_id,
+                                        "domain": rel.manifest_ref.domain.value,
+                                    }
+                                ),
+                                json.dumps(
+                                    {
+                                        "ref_id": rel.package_ref.ref_id,
+                                        "domain": rel.package_ref.domain.value,
+                                    }
+                                ),
+                                rel.finalized_at_utc,
+                                int(rel.reproducibility_intact),
+                            )
+                            for rel in replayed.releases.values()
+                        ],
+                    ),
+                    (
+                        "proj_gate_verdicts",
+                        [
+                            (
+                                v.verdict_id,
+                                v.report_id,
+                                v.gate,
+                                v.target_id,
+                                v.target_revision,
+                                v.method,
+                                v.verifier_identity,
+                                v.verifier_type,
+                                v.artifact_digest,
+                                v.result,
+                                json.dumps(list(v.diagnostics)),
+                            )
+                            for v in replayed.gate_verdicts.values()
+                        ],
+                    ),
+                    (
+                        "proj_erased_refs",
+                        [(rid,) for rid in sorted(replayed.erased_ref_ids | barrier_refs)],
+                    ),
+                ]
+                ok = all(_actual(table) == _expected(rows) for table, rows in checks)
+            except Exception:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                raise
+            else:
+                conn.execute("ROLLBACK")
+                return ok
+            finally:
+                conn.close()
 
     def query_report_projection(self, report_id: str) -> Mapping[str, object] | None:
         conn = self._connect()

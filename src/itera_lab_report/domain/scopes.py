@@ -101,6 +101,36 @@ _RISK_ORDER: dict[RiskTier, int] = {
 }
 
 
+def risk_level(risk: RiskTier) -> int:
+    """Return the comparable ordinal level of a risk tier (higher is stricter)."""
+    return _RISK_ORDER[risk]
+
+
+def authorize_report_read(
+    grants: tuple[CapabilityGrant, ...],
+    *,
+    actor_ref: ActorRef,
+    report_scope: str,
+    now_utc: str,
+) -> CapabilityGrant:
+    """Authorize a report-scoped read. Authentication alone never suffices."""
+    now_dt = parse_utc_timestamp(now_utc)
+    for grant in grants:
+        if grant.revoked or grant.actor_ref != actor_ref:
+            continue
+        if not scope_matches(grant.scope_ref, report_scope):
+            continue
+        if CapabilityOperation.REPORT_READ not in grant.operations:
+            continue
+        if now_dt >= parse_utc_timestamp(grant.expires_at_utc):
+            continue
+        return grant
+    raise DomainError(
+        "UNAUTHORIZED",
+        f"Actor {actor_ref!r} lacks active report_read grant on scope {report_scope!r}",
+    )
+
+
 def scope_matches(grant_scope: str, target_scope: str) -> bool:
     """Check hierarchical prefix scope ownership (exact or child path)."""
     if grant_scope == target_scope:
@@ -127,8 +157,30 @@ def authorize_operation(
     ):
         role = actor_role_override
         if role is None:
-            matching_roles = {g.role for g in grants if g.actor_ref == actor_ref and not g.revoked}
-            role = next(iter(matching_roles), None)
+            # Deterministic, scope-aware resolution over *active* grants only:
+            # an agent-role grant matching this scope/operation fails closed,
+            # expired or foreign-scope grants never taint the decision.
+            matching_roles: set[ActorRole] = set()
+            for g in grants:
+                if g.revoked or g.actor_ref != actor_ref:
+                    continue
+                if not scope_matches(g.scope_ref, scope_ref):
+                    continue
+                if operation not in g.operations:
+                    continue
+                if now_dt >= parse_utc_timestamp(g.expires_at_utc):
+                    continue
+                matching_roles.add(g.role)
+            if matching_roles & {ActorRole.EXTERNAL_AGENT, ActorRole.EMBEDDED_AGENT}:
+                role = ActorRole.EXTERNAL_AGENT
+            elif matching_roles:
+                precedence = (
+                    ActorRole.SYSTEM_AUTHORITY,
+                    ActorRole.HUMAN_OPERATOR,
+                    ActorRole.VERIFIER_ACTOR,
+                    ActorRole.WORKER_NODE,
+                )
+                role = next((r for r in precedence if r in matching_roles), None)
         if role in (ActorRole.EXTERNAL_AGENT, ActorRole.EMBEDDED_AGENT) and operation in (
             CapabilityOperation.REPORT_PLAN,
             CapabilityOperation.TASK_EXECUTE,
@@ -136,6 +188,7 @@ def authorize_operation(
             CapabilityOperation.EVIDENCE_ATTACH,
             CapabilityOperation.DECISION_RESOLVE,
             CapabilityOperation.REPORT_FINALIZE,
+            CapabilityOperation.GATE_VERDICT_RECORD,
         ):
             raise DomainError(
                 "POLICY_BLOCKER",

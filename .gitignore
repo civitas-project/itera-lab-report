@@ -31,3 +31,6 @@ mutants/
 *.sqlite*-shm
 private_evidence/
 profile.toml
+
+# Local repo snapshots
+itera-lab-report.zip

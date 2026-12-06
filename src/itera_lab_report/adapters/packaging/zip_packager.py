@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -73,30 +74,45 @@ class DeterministicZipPackager:
                     )
 
         output_zip.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for member in sorted(entries):
-                zinfo = zipfile.ZipInfo(filename=member, date_time=_REPRODUCIBLE_ZIP_DT)
-                zinfo.compress_type = zipfile.ZIP_DEFLATED
-                zinfo.external_attr = 0o644 << 16
-                zf.writestr(zinfo, entries[member])
+        # Failure-atomic publication: build and verify beside the destination,
+        # then atomically replace. A failed packaging run never truncates a
+        # previously accepted archive.
+        staging_zip = output_zip.parent / f".{output_zip.name}.tmp-{uuid.uuid4().hex}"
+        try:
+            with zipfile.ZipFile(staging_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for member in sorted(entries):
+                    zinfo = zipfile.ZipInfo(filename=member, date_time=_REPRODUCIBLE_ZIP_DT)
+                    zinfo.compress_type = zipfile.ZIP_DEFLATED
+                    zinfo.external_attr = 0o644 << 16
+                    zf.writestr(zinfo, entries[member])
 
-        # Re-open archive to independently verify PDF byte parity & zero leakage
-        pdf_ok = False
-        privacy_ok = True
-        actual_entries: list[str] = []
-        with zipfile.ZipFile(output_zip, "r") as zf:
-            actual_entries = sorted(zf.namelist())
-            if safe_pdf_name in actual_entries:
-                zipped_pdf_sha = hashlib.sha256(zf.read(safe_pdf_name)).hexdigest()
-                pdf_ok = zipped_pdf_sha == expected_pdf_sha
-            for member in actual_entries:
-                if ".." in Path(member).parts or member.startswith("/"):
-                    privacy_ok = False
-                for pat in banned:
-                    if pat in member.lower():
+            # Re-open archive to independently verify PDF byte parity & zero leakage
+            pdf_ok = False
+            privacy_ok = True
+            actual_entries: list[str] = []
+            with zipfile.ZipFile(staging_zip, "r") as zf:
+                actual_entries = sorted(zf.namelist())
+                if safe_pdf_name in actual_entries:
+                    zipped_pdf_sha = hashlib.sha256(zf.read(safe_pdf_name)).hexdigest()
+                    pdf_ok = zipped_pdf_sha == expected_pdf_sha
+                for member in actual_entries:
+                    if ".." in Path(member).parts or member.startswith("/"):
                         privacy_ok = False
+                    for pat in banned:
+                        if pat in member.lower():
+                            privacy_ok = False
+            if pdf_ok and privacy_ok:
+                staging_zip.replace(output_zip)
+                zip_sha = hashlib.sha256(output_zip.read_bytes()).hexdigest()
+            else:
+                # Verification failed: previous accepted archive (if any) is
+                # preserved untouched; report the built staging digest+flags.
+                zip_sha = hashlib.sha256(staging_zip.read_bytes()).hexdigest()
+                staging_zip.unlink(missing_ok=True)
+        except BaseException:
+            staging_zip.unlink(missing_ok=True)
+            raise
 
-        zip_sha = hashlib.sha256(output_zip.read_bytes()).hexdigest()
         return PackagedSubmissionResult(
             zip_path=output_zip,
             zip_sha256=zip_sha,

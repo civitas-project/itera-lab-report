@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from itera_lab_report.domain.commands import CommandEnvelope, CommandKind
@@ -21,7 +22,13 @@ from itera_lab_report.domain.events import (
 )
 from itera_lab_report.domain.ids import ProtectedRef, ProtectionDomain, validate_opaque_id
 from itera_lab_report.domain.reducers import apply_event
-from itera_lab_report.domain.scopes import Report, authorize_operation
+from itera_lab_report.domain.scopes import (
+    CapabilityGrant,
+    Report,
+    authorize_operation,
+    risk_level,
+    scope_matches,
+)
 from itera_lab_report.domain.values import (
     AcademicPolicyStatus,
     ActorRole,
@@ -134,6 +141,25 @@ def _req_protected_ref(payload: Mapping[str, JsonValue], key: str) -> dict[str, 
     return {"ref_id": ref.ref_id, "domain": ref.domain.value}
 
 
+def _artifact_refs(payload: Mapping[str, JsonValue]) -> tuple[dict[str, JsonValue], ...]:
+    """Parse optional bound artifact ProtectedRefs from an outcome payload."""
+    raw = payload.get("artifact_refs")
+    if raw is None:
+        return ()
+    if not isinstance(raw, tuple):
+        raise DomainError("VALIDATION_ERROR", "artifact_refs must be an array of ProtectedRefs")
+    out: list[dict[str, JsonValue]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise DomainError("VALIDATION_ERROR", "artifact_refs entries must be ProtectedRefs")
+        ref = ProtectedRef(
+            ref_id=_req_str(item, "ref_id"),
+            domain=ProtectionDomain(_req_str(item, "domain")),
+        )
+        out.append({"ref_id": ref.ref_id, "domain": ref.domain.value})
+    return tuple(out)
+
+
 def _reject_raw_sensitive_fields(payload: Mapping[str, JsonValue]) -> None:
     for key in payload:
         if key.lower() in _FORBIDDEN_RAW_SENSITIVE_KEYS:
@@ -230,10 +256,26 @@ def decide(
             if ws_id in state.workspaces:
                 raise DomainError("ALREADY_EXISTS", f"Workspace {ws_id!r} already exists")
             owner_actor = validate_opaque_id(_req_str(p, "owner_actor"), field_name="owner_actor")
+            if (
+                owner_actor == cmd.actor_ref
+                and cmd.actor_role is not None
+                and cmd.actor_role
+                not in (
+                    ActorRole.HUMAN_OPERATOR,
+                    ActorRole.SYSTEM_AUTHORITY,
+                )
+            ):
+                # Self-bootstrap ownership is a human/system authority act only;
+                # worker/agent credentials can never mint themselves a workspace.
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"Actor role {cmd.actor_role.value!r} cannot bootstrap workspace ownership",
+                )
             if owner_actor != cmd.actor_ref:
                 authorize_operation(
                     state.grants,
                     actor_ref=cmd.actor_ref,
+                    actor_role_override=cmd.actor_role,
                     scope_ref=cmd.scope_ref,
                     operation=CapabilityOperation.WORKSPACE_ADMIN,
                     risk=RiskTier.MEDIUM,
@@ -278,6 +320,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=f"ws/{ws_id}",
                 operation=CapabilityOperation.WORKSPACE_ADMIN,
                 risk=RiskTier.LOW,
@@ -307,6 +350,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=f"ws/{sem.workspace_id}/sem/{sem_id}",
                 operation=CapabilityOperation.WORKSPACE_ADMIN,
                 risk=RiskTier.MEDIUM,
@@ -339,6 +383,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=scope,
                 operation=CapabilityOperation.REPORT_PLAN,
                 risk=RiskTier.LOW,
@@ -365,20 +410,53 @@ def decide(
             if ws_id not in state.workspaces:
                 raise DomainError("NOT_FOUND", f"Unknown workspace {ws_id!r}")
             target_scope = _req_str(p, "scope_ref")
-            authorize_operation(
+            issuer = authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=target_scope,
                 operation=CapabilityOperation.WORKSPACE_ADMIN,
                 risk=RiskTier.HIGH,
                 now_utc=occurred_at_utc,
             )
+            # Delegation can never widen the issuer's own authority.
+            if not scope_matches(f"ws/{ws_id}", target_scope):
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"Target scope {target_scope!r} is outside workspace {ws_id!r}",
+                )
+            if not scope_matches(issuer.scope_ref, target_scope):
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    "Issued grant scope exceeds issuer grant scope",
+                )
             grant_id = validate_opaque_id(_req_str(p, "grant_id"), field_name="grant_id")
             if any(g.grant_id == grant_id for g in state.grants):
                 raise DomainError("ALREADY_EXISTS", f"Grant {grant_id!r} already exists")
             exp = _req_str(p, "expires_at_utc")
-            parse_utc_timestamp(exp)
+            if parse_utc_timestamp(exp) > parse_utc_timestamp(issuer.expires_at_utc):
+                raise DomainError("UNAUTHORIZED", "Issued grant expiry exceeds issuer grant expiry")
             ops = [CapabilityOperation(op).value for op in _req_str_tuple(p, "ops")]
+            if not {CapabilityOperation(op) for op in ops} <= issuer.operations:
+                raise DomainError(
+                    "UNAUTHORIZED", "Issued grant operations exceed issuer grant operations"
+                )
+            issued_risk = RiskTier(_req_str(p, "max_risk"))
+            if risk_level(issued_risk) > risk_level(issuer.max_risk):
+                raise DomainError(
+                    "UNAUTHORIZED", "Issued grant max_risk exceeds issuer grant max_risk"
+                )
+            issued_role = ActorRole(_req_str(p, "role"))
+            role_privilege = {
+                ActorRole.SYSTEM_AUTHORITY: 5,
+                ActorRole.HUMAN_OPERATOR: 4,
+                ActorRole.VERIFIER_ACTOR: 3,
+                ActorRole.WORKER_NODE: 2,
+                ActorRole.EMBEDDED_AGENT: 1,
+                ActorRole.EXTERNAL_AGENT: 0,
+            }
+            if role_privilege[issued_role] > role_privilege[issuer.role]:
+                raise DomainError("UNAUTHORIZED", "Issued grant role exceeds issuer grant role")
             emit(
                 f"grants:{ws_id}",
                 EventKind.GRANT_ISSUED,
@@ -406,6 +484,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=grant.scope_ref,
                 operation=CapabilityOperation.WORKSPACE_ADMIN,
                 risk=RiskTier.HIGH,
@@ -428,6 +507,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=scope,
                 operation=CapabilityOperation.REPORT_PLAN,
                 risk=risk,
@@ -458,6 +538,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.REPORT_PLAN,
                 risk=RiskTier.LOW,
@@ -493,6 +574,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_MUTATE,
                 risk=RiskTier.LOW,
@@ -520,6 +602,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_MUTATE,
                 risk=RiskTier.LOW,
@@ -556,6 +639,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.DECISION_RESOLVE,
                 risk=RiskTier.MEDIUM,
@@ -581,6 +665,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.REPORT_PLAN,
                 risk=RiskTier.LOW,
@@ -627,6 +712,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.DECISION_RESOLVE,
                 risk=dec.required_risk,
@@ -651,6 +737,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_MUTATE,
                 risk=RiskTier.MEDIUM,
@@ -705,6 +792,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_EXECUTE,
                 risk=node.risk,
@@ -715,6 +803,19 @@ def decide(
             if oid in state.operations:
                 raise DomainError("ALREADY_EXISTS", f"Operation {oid!r} already exists")
             spec_ref = _req_protected_ref(p, "spec_ref") if p.get("spec_ref") is not None else None
+            if spec_ref is not None:
+                # New executable operations are plugin-pinned at issuance (B40/G0);
+                # unbound legacy intents must be reissued, never silently claimed.
+                if not (_opt_str(p, "plugin_id") or ""):
+                    raise DomainError(
+                        "VALIDATION_ERROR",
+                        "Spec-bearing operation intent requires plugin_id pin",
+                    )
+                if not _is_sha256_hex(_opt_str(p, "plugin_hash") or ""):
+                    raise DomainError(
+                        "VALIDATION_ERROR",
+                        "Spec-bearing operation intent requires 64-hex plugin_hash pin",
+                    )
             emit(
                 f"operation:{oid}",
                 EventKind.OPERATION_INTENT_CREATED,
@@ -726,6 +827,9 @@ def decide(
                     "spec_ref": spec_ref,
                     "input_fingerprint": node.input_fingerprint,
                     "idempotent": _req_bool(p, "idempotent"),
+                    "spec_sha256": _opt_str(p, "spec_sha256") or "",
+                    "plugin_id": _opt_str(p, "plugin_id") or "",
+                    "plugin_hash": _opt_str(p, "plugin_hash") or "",
                 },
             )
             result_data = {"operation_id": oid, "task_id": tid}
@@ -754,16 +858,50 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_EXECUTE,
                 risk=node.risk,
                 now_utc=occurred_at_utc,
                 academic_policy=rep.policy_status,
             )
+            if op.input_fingerprint != node.input_fingerprint:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Operation {oid!r} intent fingerprint {op.input_fingerprint!r} is "
+                    f"superseded by current task fingerprint {node.input_fingerprint!r}",
+                )
+            if op.spec_ref is not None and not op.plugin_id:
+                raise DomainError(
+                    "POLICY_BLOCKER",
+                    "Legacy operation intent has no plugin pin; reissue pinned before claiming",
+                )
+            claim_plugin = _opt_str(p, "plugin_id") or ""
+            if claim_plugin and op.plugin_id and claim_plugin != op.plugin_id:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Claimed plugin {claim_plugin!r} != pinned plugin {op.plugin_id!r}",
+                )
+            claim_hash = _opt_str(p, "plugin_hash") or ""
+            if claim_hash and op.plugin_hash and claim_hash != op.plugin_hash:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    "Claimed plugin_hash does not match the pinned plugin_hash",
+                )
             aid = validate_opaque_id(_req_str(p, "attempt_id"), field_name="attempt_id")
             if aid in state.attempts:
                 raise DomainError("ALREADY_EXISTS", f"Attempt {aid!r} already exists")
             fence = op.next_fence_token
+            ttl_seconds = p.get("lease_ttl_seconds")
+            lease_expires = ""
+            if (
+                isinstance(ttl_seconds, int)
+                and not isinstance(ttl_seconds, bool)
+                and ttl_seconds > 0
+            ):
+                lease_expires = (
+                    parse_utc_timestamp(occurred_at_utc) + timedelta(seconds=ttl_seconds)
+                ).isoformat()
             emit(
                 f"operation:{oid}",
                 EventKind.ATTEMPT_CLAIMED,
@@ -773,9 +911,75 @@ def decide(
                     "task_id": op.task_id,
                     "fence_token": fence,
                     "input_fingerprint": node.input_fingerprint,
+                    "actor_ref": cmd.actor_ref,
+                    "worker_id": _opt_str(p, "worker_id") or "",
+                    "lease_expires_at_utc": lease_expires,
+                    "spec_sha256": op.spec_sha256,
                 },
             )
             result_data = {"attempt_id": aid, "fence_token": fence}
+
+        case CommandKind.HEARTBEAT_ATTEMPT:
+            aid = _req_str(p, "attempt_id")
+            if aid not in state.attempts:
+                raise DomainError("NOT_FOUND", f"Unknown attempt {aid!r}")
+            att = state.attempts[aid]
+            op = state.operations[att.operation_id]
+            node = state.tasks[att.task_id]
+            rep = state.reports[op.report_id]
+            _require_stream_revision(cmd, f"operation:{op.operation_id}")
+            authorize_operation(
+                state.grants,
+                actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
+                scope_ref=_report_scope(rep),
+                operation=CapabilityOperation.TASK_EXECUTE,
+                risk=node.risk,
+                now_utc=occurred_at_utc,
+                academic_policy=rep.policy_status,
+            )
+            if att.state != AttemptState.LEASED:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Attempt {aid!r} lease is no longer active (state={att.state.value})",
+                )
+            if att.actor_ref != cmd.actor_ref:
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"Attempt {aid!r} is leased to {att.actor_ref!r}, not {cmd.actor_ref!r}",
+                )
+            fence_hb = _req_int(p, "fence_token")
+            if fence_hb != att.fence_token:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Stale fence for attempt {aid!r}",
+                )
+            now_dt = parse_utc_timestamp(occurred_at_utc)
+            if att.lease_expires_at_utc and now_dt >= parse_utc_timestamp(att.lease_expires_at_utc):
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Lease for attempt {aid!r} expired at {att.lease_expires_at_utc}",
+                )
+            ttl_hb = p.get("lease_ttl_seconds")
+            ttl_seconds_hb = (
+                ttl_hb
+                if isinstance(ttl_hb, int) and not isinstance(ttl_hb, bool) and ttl_hb > 0
+                else 30
+            )
+            new_expiry = (now_dt + timedelta(seconds=ttl_seconds_hb)).isoformat()
+            emit(
+                f"operation:{op.operation_id}",
+                EventKind.ATTEMPT_HEARTBEAT,
+                {
+                    "attempt_id": aid,
+                    "operation_id": op.operation_id,
+                    "lease_expires_at_utc": new_expiry,
+                },
+            )
+            result_data = {
+                "attempt_id": aid,
+                "lease_expires_at_utc": new_expiry,
+            }
 
         case CommandKind.SUBMIT_ATTEMPT_OUTCOME:
             aid = _req_str(p, "attempt_id")
@@ -789,6 +993,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.TASK_EXECUTE,
                 risk=node.risk,
@@ -812,10 +1017,50 @@ def decide(
                     "REVISION_CONFLICT",
                     f"Task input fingerprint changed since attempt {aid!r} started",
                 )
+            submitted_plugin = _opt_str(p, "plugin_id") or ""
+            if submitted_plugin and op.plugin_id and submitted_plugin != op.plugin_id:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Submitted plugin {submitted_plugin!r} != pinned plugin {op.plugin_id!r}",
+                )
+            submitted_hash = _opt_str(p, "plugin_hash") or ""
+            if submitted_hash and op.plugin_hash and submitted_hash != op.plugin_hash:
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    "Submitted plugin_hash does not match the pinned plugin_hash",
+                )
+            if att.actor_ref != cmd.actor_ref:
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"Attempt {aid!r} is leased to {att.actor_ref!r}, not {cmd.actor_ref!r}",
+                )
+            if att.lease_expires_at_utc and parse_utc_timestamp(
+                occurred_at_utc
+            ) >= parse_utc_timestamp(att.lease_expires_at_utc):
+                raise DomainError(
+                    "REVISION_CONFLICT",
+                    f"Lease for attempt {aid!r} expired at {att.lease_expires_at_utc}",
+                )
+            artifacts = _artifact_refs(p)
+            for artifact in artifacts:
+                if str(artifact["ref_id"]) in state.erased_ref_ids:
+                    raise DomainError(
+                        "VALIDATION_ERROR",
+                        f"Artifact ref {artifact['ref_id']!r} has been erased",
+                    )
             outcome = _req_str(p, "outcome")
-            if outcome == "verified":
+            downgraded = False
+            pin_eligible = op.spec_ref is None or bool(op.plugin_id)
+            if outcome == "verified" and artifacts and pin_eligible:
                 att_state = AttemptState.ACCEPTED
                 task_state = TaskState.VERIFIED
+            elif outcome == "verified":
+                # A worker's word alone is never verification: without bound
+                # artifact evidence (and a pinned plugin for spec-bearing ops)
+                # the result is capped at candidate.
+                att_state = AttemptState.RESULT_CANDIDATE
+                task_state = TaskState.RESULT_CANDIDATE
+                downgraded = True
             elif outcome == "candidate":
                 att_state = AttemptState.RESULT_CANDIDATE
                 task_state = TaskState.RESULT_CANDIDATE
@@ -836,9 +1081,15 @@ def decide(
                     "task_id": att.task_id,
                     "attempt_state": att_state.value,
                     "task_state": task_state.value,
+                    "artifact_ref_ids": [str(a["ref_id"]) for a in artifacts],
+                    "diagnostics": list(_req_str_tuple(p, "diagnostics"))
+                    if isinstance(p.get("diagnostics"), tuple)
+                    else [],
                 },
             )
             result_data = {"attempt_id": aid, "task_state": task_state.value}
+            if downgraded:
+                result_data["evidence_downgrade"] = "verified_requires_bound_artifacts"
 
         case CommandKind.RECONCILE_ATTEMPT:
             aid = _req_str(p, "attempt_id")
@@ -849,7 +1100,11 @@ def decide(
             node = state.tasks[att.task_id]
             rep = state.reports[op.report_id]
             _require_stream_revision(cmd, f"operation:{op.operation_id}")
-            if att.state not in (AttemptState.OUTCOME_UNKNOWN, AttemptState.RECONCILING):
+            if att.state not in (AttemptState.OUTCOME_UNKNOWN, AttemptState.RECONCILING) and not (
+                # Lease-expiry sweep: a supervisor may declare a still-LEASED
+                # attempt outcome-unknown (never verified) via reconciliation.
+                att.state == AttemptState.LEASED and _opt_str(p, "resolution") == "unknown"
+            ):
                 raise DomainError(
                     "INVALID_TRANSITION",
                     f"Attempt {aid!r} is {att.state.value}, not reconcilable",
@@ -857,20 +1112,38 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.DECISION_RESOLVE,
                 risk=node.risk,
                 now_utc=occurred_at_utc,
             )
             resolution = _req_str(p, "resolution")
+            reconcile_artifacts = _artifact_refs(p)
             if resolution == "verified":
                 if node.input_fingerprint != att.input_fingerprint:
                     raise DomainError(
                         "REVISION_CONFLICT",
                         "Cannot accept stale reconciled attempt after input fingerprint change",
                     )
-                att_state = AttemptState.ACCEPTED
-                task_state = TaskState.VERIFIED
+                for artifact in reconcile_artifacts:
+                    if str(artifact["ref_id"]) in state.erased_ref_ids:
+                        raise DomainError(
+                            "VALIDATION_ERROR",
+                            f"Artifact ref {artifact['ref_id']!r} has been erased",
+                        )
+                # Task-level verified evidence is not attempt evidence: only
+                # artifacts presented for this exact attempt (recorded on the
+                # reconciliation event) can verify it.
+                if reconcile_artifacts:
+                    att_state = AttemptState.ACCEPTED
+                    task_state = TaskState.VERIFIED
+                else:
+                    att_state = AttemptState.RESULT_CANDIDATE
+                    task_state = TaskState.RESULT_CANDIDATE
+            elif resolution == "unknown":
+                att_state = AttemptState.OUTCOME_UNKNOWN
+                task_state = TaskState.OUTCOME_UNKNOWN
             elif resolution == "retryable":
                 att_state = AttemptState.REJECTED
                 task_state = TaskState.PENDING
@@ -888,6 +1161,7 @@ def decide(
                     "task_id": att.task_id,
                     "attempt_state": att_state.value,
                     "task_state": task_state.value,
+                    "artifact_ref_ids": [str(a["ref_id"]) for a in reconcile_artifacts],
                 },
             )
             result_data = {"attempt_id": aid, "task_state": task_state.value}
@@ -901,9 +1175,10 @@ def decide(
             node = state.tasks[tid]
             if node.report_id != rid:
                 raise DomainError("VALIDATION_ERROR", "Task does not belong to report")
-            authorize_operation(
+            attach_grant = authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.EVIDENCE_ATTACH,
                 risk=node.risk,
@@ -925,7 +1200,32 @@ def decide(
                     "evidence_kind": _req_str(p, "evidence_kind"),
                     "capture_origin": _req_str(p, "capture_origin"),
                     "protected_ref": pref,
-                    "verified": _req_bool(p, "verified"),
+                    # Caller-supplied verified is a claim, not a fact: it is
+                    # honored only for an authority verifier role *and* a
+                    # deterministic or independent-human-review verifier_type.
+                    # Manual attestation (or a missing type) never verifies.
+                    # CRIT-05: deterministic verification is reserved to
+                    # verifier/system roles; humans attest via review type.
+                    "verified": _req_bool(p, "verified")
+                    and (
+                        (
+                            (_opt_str(p, "verifier_type") or "manual_attestation")
+                            == "deterministic"
+                            and attach_grant.role
+                            in (ActorRole.SYSTEM_AUTHORITY, ActorRole.VERIFIER_ACTOR)
+                        )
+                        or (
+                            (_opt_str(p, "verifier_type") or "manual_attestation")
+                            == "independent_human_review"
+                            and attach_grant.role
+                            in (
+                                ActorRole.HUMAN_OPERATOR,
+                                ActorRole.SYSTEM_AUTHORITY,
+                                ActorRole.VERIFIER_ACTOR,
+                            )
+                        )
+                    ),
+                    "verifier_type": _opt_str(p, "verifier_type") or "manual_attestation",
                     "lineage_parent_id": _opt_str(p, "lineage_parent_id"),
                 },
             )
@@ -951,6 +1251,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.REPORT_PLAN,
                 risk=RiskTier.MEDIUM,
@@ -963,6 +1264,106 @@ def decide(
                 {"report_id": rid, "new_state": target_state.value},
             )
             result_data = {"report_id": rid, "state": target_state.value}
+
+        case CommandKind.RECORD_GATE_VERDICT:
+            rid = _req_str(p, "report_id")
+            if rid not in state.reports:
+                raise DomainError("NOT_FOUND", f"Unknown report {rid!r}")
+            rep = state.reports[rid]
+            _require_stream_revision(cmd, f"gate:{rid}")
+            grant = authorize_operation(
+                state.grants,
+                actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
+                scope_ref=_report_scope(rep),
+                operation=CapabilityOperation.GATE_VERDICT_RECORD,
+                risk=RiskTier.HIGH,
+                now_utc=occurred_at_utc,
+                academic_policy=rep.policy_status,
+            )
+            if grant.role not in (
+                ActorRole.HUMAN_OPERATOR,
+                ActorRole.SYSTEM_AUTHORITY,
+                ActorRole.VERIFIER_ACTOR,
+            ):
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    "Only authority verifier roles may record gate verdicts",
+                )
+            gate = _req_str(p, "gate")
+            if gate not in ("G0", "G1", "G2", "G3", "G4", "G5", "G6"):
+                raise DomainError("VALIDATION_ERROR", f"Unsupported gate kind {gate!r}")
+            result = _req_str(p, "result")
+            if result not in ("pass", "fail", "blocked", "not_applicable"):
+                raise DomainError("VALIDATION_ERROR", f"Unsupported verdict result {result!r}")
+            if result == "not_applicable" and gate != "G6":
+                raise DomainError(
+                    "VALIDATION_ERROR",
+                    "not_applicable verdicts are only permitted for G6 release qualification",
+                )
+            verifier_type = _opt_str(p, "verifier_type") or "manual_attestation"
+            if verifier_type not in (
+                "deterministic",
+                "independent_human_review",
+                "manual_attestation",
+            ):
+                raise DomainError(
+                    "VALIDATION_ERROR", f"Unsupported verifier_type {verifier_type!r}"
+                )
+            # CRIT-01: a deterministic PASS is an authority evaluation claim.
+            # Raw-command callers may mint it only with a verifier/system
+            # grant role; the in-process authority issuance path asserts
+            # SYSTEM_AUTHORITY via the service layer after actually running
+            # the evaluator. Human operators recording by hand can only
+            # attest (manual / independent human review).
+            if (
+                result == "pass"
+                and verifier_type == "deterministic"
+                and grant.role
+                not in (
+                    ActorRole.VERIFIER_ACTOR,
+                    ActorRole.SYSTEM_AUTHORITY,
+                )
+                and cmd.actor_role != ActorRole.SYSTEM_AUTHORITY
+            ):
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    "Deterministic PASS verdicts require a verifier/system "
+                    "role or the authority issuance path",
+                )
+            artifact_digest = _opt_str(p, "artifact_digest") or ""
+            if result == "pass" and not _is_sha256_hex(artifact_digest):
+                raise DomainError(
+                    "VALIDATION_ERROR",
+                    "A PASS verdict must bind a 64-hex artifact_digest",
+                )
+            verdict_id = validate_opaque_id(_req_str(p, "verdict_id"), field_name="verdict_id")
+            if verdict_id in state.gate_verdicts:
+                raise DomainError("ALREADY_EXISTS", f"Gate verdict {verdict_id!r} already exists")
+            target_revision = _req_int(p, "target_revision")
+            if target_revision < 0:
+                raise DomainError("VALIDATION_ERROR", "target_revision must be >= 0")
+            emit(
+                f"gate:{rid}",
+                EventKind.GATE_VERDICT_RECORDED,
+                {
+                    "verdict_id": verdict_id,
+                    "report_id": rid,
+                    "gate": gate,
+                    "target_id": _req_str(p, "target_id"),
+                    "target_revision": target_revision,
+                    "method": _req_str(p, "method"),
+                    # Verifier identity is the authenticated actor, never payload-claimed.
+                    "verifier_identity": cmd.actor_ref,
+                    "verifier_type": verifier_type,
+                    "artifact_digest": artifact_digest,
+                    "result": result,
+                    "diagnostics": list(_req_str_tuple(p, "diagnostics"))
+                    if isinstance(p.get("diagnostics"), tuple)
+                    else [],
+                },
+            )
+            result_data = {"verdict_id": verdict_id, "gate": gate, "result": result}
 
         case CommandKind.FINALIZE_REPORT:
             rid = _req_str(p, "report_id")
@@ -978,6 +1379,7 @@ def decide(
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=_report_scope(rep),
                 operation=CapabilityOperation.REPORT_FINALIZE,
                 risk=RiskTier.HIGH,
@@ -985,6 +1387,13 @@ def decide(
                 academic_policy=rep.policy_status,
             )
             _verify_finalization_guards(state, rep)
+            package_sha256 = _req_str(p, "package_sha256")
+            if not _is_sha256_hex(package_sha256):
+                raise DomainError(
+                    "VALIDATION_ERROR",
+                    "package_sha256 must be a 64-hex SHA-256 digest",
+                )
+            _require_finalization_verdicts(state, rep, package_sha256, cmd.actor_ref)
             manifest_ref = _req_protected_ref(p, "manifest_ref")
             package_ref = _req_protected_ref(p, "package_ref")
             if (
@@ -1012,9 +1421,30 @@ def decide(
             ws_id = _req_str(p, "workspace_id")
             if ws_id not in state.workspaces:
                 raise DomainError("NOT_FOUND", f"Unknown workspace {ws_id!r}")
+            referencing_workspaces: set[str] = set()
+            for ev_rec in state.evidences.values():
+                if ev_rec.protected_ref.ref_id == ref_id and ev_rec.report_id in state.reports:
+                    referencing_workspaces.add(state.reports[ev_rec.report_id].workspace_id)
+            for op_rec in state.operations.values():
+                if op_rec.spec_ref is not None and op_rec.spec_ref.ref_id == ref_id:
+                    referencing_workspaces.add(state.reports[op_rec.report_id].workspace_id)
+            for rel_rec in state.releases.values():
+                if ref_id in (rel_rec.manifest_ref.ref_id, rel_rec.package_ref.ref_id):
+                    referencing_workspaces.add(state.reports[rel_rec.report_id].workspace_id)
+            if not referencing_workspaces:
+                raise DomainError(
+                    "NOT_FOUND",
+                    f"ProtectedRef {ref_id!r} is not referenced by any workspace resource",
+                )
+            if ws_id not in referencing_workspaces:
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    f"ProtectedRef {ref_id!r} does not belong to workspace {ws_id!r}",
+                )
             authorize_operation(
                 state.grants,
                 actor_ref=cmd.actor_ref,
+                actor_role_override=cmd.actor_role,
                 scope_ref=f"ws/{ws_id}",
                 operation=CapabilityOperation.PROTECTED_ERASE,
                 risk=RiskTier.CRITICAL,
@@ -1075,6 +1505,15 @@ def _verify_finalization_guards(state: CanonicalState, rep: Report) -> None:
                 "FINALIZATION_BLOCKED",
                 f"Task {task.task_id!r} is in state {task.state.value}, not verified",
             )
+        if task.state == TaskState.VERIFIED and not _task_has_bound_evidence(state, task.task_id):
+            # Legacy VERIFIED tasks recorded without bound artifact/verdict
+            # evidence are historical assertions only; they cannot satisfy
+            # current finalization (closure C2). Reverification is required.
+            raise DomainError(
+                "FINALIZATION_BLOCKED",
+                f"Task {task.task_id!r} is VERIFIED without bound artifact/verdict evidence; "
+                "reverification required before finalization",
+            )
     for dec in state.decisions.values():
         if dec.report_id == rep.report_id and dec.status in (
             DecisionStatus.PENDING,
@@ -1085,3 +1524,321 @@ def _verify_finalization_guards(state: CanonicalState, rep: Report) -> None:
                 "FINALIZATION_BLOCKED",
                 f"Decision {dec.decision_id!r} is {dec.status.value} and blocks finalization",
             )
+
+
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
+
+
+_ELIGIBLE_VERIFIER_TYPES = ("deterministic", "independent_human_review")
+
+
+def _task_has_bound_evidence(state: CanonicalState, task_id: str) -> bool:
+    """True when a VERIFIED task is backed by bound artifacts or verified evidence."""
+    for att in state.attempts.values():
+        if (
+            att.task_id == task_id
+            and att.state == AttemptState.ACCEPTED
+            and att.artifact_ref_ids
+            and not any(r in state.erased_ref_ids for r in att.artifact_ref_ids)
+        ):
+            return True
+    return any(
+        ev.task_id == task_id
+        and ev.verified
+        and ev.protected_ref.ref_id not in state.erased_ref_ids
+        for ev in state.evidences.values()
+    )
+
+
+def _require_finalization_verdicts(
+    state: CanonicalState,
+    rep: Report,
+    package_sha256: str,
+    finalizer_actor: str,
+    expected_revision: int | None = None,
+) -> None:
+    """Require durable G3+G4 PASS verdicts bound to this revision and package digest.
+
+    Separation of duties (CRIT-01): neither verdict may have been recorded
+    by the finalizing actor itself.
+    """
+
+    def _bound(gate: str, *, require_target: bool) -> bool:
+        for v in state.gate_verdicts.values():
+            if (
+                v.report_id == rep.report_id
+                and v.gate == gate
+                and v.result == "pass"
+                and v.verifier_type in _ELIGIBLE_VERIFIER_TYPES
+                and v.verifier_identity != finalizer_actor
+                and v.target_revision
+                == (rep.revision if expected_revision is None else expected_revision)
+                and v.artifact_digest == package_sha256
+                and (v.target_id == rep.report_id if require_target else bool(v.target_id))
+            ):
+                return True
+        return False
+
+    if not _bound("G3", require_target=True):
+        raise DomainError(
+            "FINALIZATION_BLOCKED",
+            "Missing durable G3 PASS verdict bound to this revision and package digest",
+        )
+    if not _bound("G4", require_target=False):
+        raise DomainError(
+            "FINALIZATION_BLOCKED",
+            "Missing durable G4 PASS verdict bound to this revision and package digest",
+        )
+
+
+def authorize_dedup_replay(
+    state: CanonicalState, command: CommandEnvelope, *, occurred_at_utc: str
+) -> None:
+    """Reauthorize a dedup-cache replay for the exact original action (closure C4).
+
+    Mirrors the authorization scope/operation/risk of each command case
+    without re-running state-mutating preconditions, so a legitimate retry
+    stays idempotent while a surviving unrelated grant never authorizes the
+    cached result. Raises DomainError on any mismatch (fail-closed).
+    """
+    p = command.payload
+    actor = command.actor_ref
+    role_override = command.actor_role
+
+    def _rep(report_id: str) -> Report:
+        rep = state.reports.get(report_id)
+        if rep is None:
+            raise DomainError("UNAUTHORIZED", f"Unknown report {report_id!r} for dedup replay")
+        return rep
+
+    def _task(task_id: str) -> object:
+        node = state.tasks.get(task_id)
+        if node is None:
+            raise DomainError("UNAUTHORIZED", f"Unknown task {task_id!r} for dedup replay")
+        return node
+
+    def _auth(
+        scope: str, operation: CapabilityOperation, risk: RiskTier, policy: object = None
+    ) -> CapabilityGrant:
+        return authorize_operation(
+            state.grants,
+            actor_ref=actor,
+            actor_role_override=role_override,
+            scope_ref=scope,
+            operation=operation,
+            risk=risk,
+            now_utc=occurred_at_utc,
+            academic_policy=policy,  # type: ignore[arg-type]
+        )
+
+    kind = command.command_kind
+    if kind == CommandKind.CREATE_WORKSPACE:
+        _auth(command.scope_ref, CapabilityOperation.WORKSPACE_ADMIN, RiskTier.MEDIUM)
+    elif kind == CommandKind.CREATE_SEMESTER:
+        _auth(
+            f"ws/{_req_str(p, 'workspace_id')}", CapabilityOperation.WORKSPACE_ADMIN, RiskTier.LOW
+        )
+    elif kind == CommandKind.CREATE_COURSE_INSTANCE:
+        sem_id = _req_str(p, "semester_id")
+        sem = state.semesters.get(sem_id)
+        if sem is None:
+            raise DomainError("UNAUTHORIZED", "Unknown semester for dedup replay")
+        _auth(
+            f"ws/{sem.workspace_id}/sem/{sem_id}",
+            CapabilityOperation.WORKSPACE_ADMIN,
+            RiskTier.MEDIUM,
+        )
+    elif kind == CommandKind.CREATE_REPORT:
+        course = state.courses.get(_req_str(p, "course_instance_id"))
+        if course is None:
+            raise DomainError("UNAUTHORIZED", "Unknown course for dedup replay")
+        scope = (
+            f"ws/{course.workspace_id}/sem/{course.semester_id}/course/{course.course_instance_id}"
+        )
+        _auth(scope, CapabilityOperation.REPORT_PLAN, RiskTier.LOW, course.academic_policy)
+    elif kind == CommandKind.ISSUE_GRANT:
+        issuer = _auth(_req_str(p, "scope_ref"), CapabilityOperation.WORKSPACE_ADMIN, RiskTier.HIGH)
+        # Replay must re-prove the delegation subset against the issuer's
+        # CURRENT grant (IMP-02): ops/risk/expiry/role may not have widened.
+        issued_ops = {CapabilityOperation(op) for op in _req_str_tuple(p, "ops")}
+        if not issued_ops <= issuer.operations:
+            raise DomainError("UNAUTHORIZED", "Issued grant ops exceed issuer grant ops")
+        if parse_utc_timestamp(_req_str(p, "expires_at_utc")) > parse_utc_timestamp(
+            issuer.expires_at_utc
+        ):
+            raise DomainError("UNAUTHORIZED", "Issued grant expiry exceeds issuer expiry")
+        if risk_level(RiskTier(_req_str(p, "max_risk"))) > risk_level(issuer.max_risk):
+            raise DomainError("UNAUTHORIZED", "Issued grant risk exceeds issuer risk")
+        _role_privilege = {
+            ActorRole.SYSTEM_AUTHORITY: 5,
+            ActorRole.HUMAN_OPERATOR: 4,
+            ActorRole.VERIFIER_ACTOR: 3,
+            ActorRole.WORKER_NODE: 2,
+            ActorRole.EMBEDDED_AGENT: 1,
+            ActorRole.EXTERNAL_AGENT: 0,
+        }
+        if _role_privilege[ActorRole(_req_str(p, "role"))] > _role_privilege[issuer.role]:
+            raise DomainError("UNAUTHORIZED", "Issued grant role exceeds issuer role")
+    elif kind == CommandKind.REVOKE_GRANT:
+        gid = _req_str(p, "grant_id")
+        grant = next((g for g in state.grants if g.grant_id == gid), None)
+        scope = grant.scope_ref if grant is not None else command.scope_ref
+        _auth(scope, CapabilityOperation.WORKSPACE_ADMIN, RiskTier.HIGH)
+    elif kind == CommandKind.ADD_TASK:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(_report_scope(rep), CapabilityOperation.REPORT_PLAN, RiskTier(_req_str(p, "risk")))
+    elif kind == CommandKind.ADD_DEPENDENCY:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(_report_scope(rep), CapabilityOperation.REPORT_PLAN, RiskTier.LOW)
+    elif kind == CommandKind.REFRESH_TASK_READINESS or kind == CommandKind.RECORD_GAP:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(_report_scope(rep), CapabilityOperation.TASK_MUTATE, RiskTier.LOW)
+    elif kind == CommandKind.RESOLVE_GAP:
+        gap = state.gaps.get(_req_str(p, "gap_id"))
+        if gap is None:
+            raise DomainError("UNAUTHORIZED", "Unknown gap for dedup replay")
+        rep = _rep(gap.report_id)
+        _auth(_report_scope(rep), CapabilityOperation.DECISION_RESOLVE, RiskTier.MEDIUM)
+    elif kind == CommandKind.OPEN_DECISION:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(_report_scope(rep), CapabilityOperation.REPORT_PLAN, RiskTier.LOW)
+    elif kind == CommandKind.RESOLVE_DECISION:
+        dec = state.decisions.get(_req_str(p, "decision_id"))
+        if dec is None:
+            raise DomainError("UNAUTHORIZED", "Unknown decision for dedup replay")
+        rep = _rep(dec.report_id)
+        _auth(_report_scope(rep), CapabilityOperation.DECISION_RESOLVE, dec.required_risk)
+    elif kind == CommandKind.TRIGGER_INVALIDATION:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(_report_scope(rep), CapabilityOperation.TASK_MUTATE, RiskTier.MEDIUM)
+    elif kind == CommandKind.ISSUE_OPERATION_INTENT:
+        node = _task(_req_str(p, "task_id"))
+        rep = _rep(node.report_id)  # type: ignore[attr-defined]
+        _auth(_report_scope(rep), CapabilityOperation.TASK_EXECUTE, node.risk)  # type: ignore[attr-defined]
+    elif kind == CommandKind.CLAIM_ATTEMPT:
+        op = state.operations.get(_req_str(p, "operation_id"))
+        if op is None:
+            raise DomainError("UNAUTHORIZED", "Unknown operation for dedup replay")
+        node = _task(op.task_id)
+        rep = _rep(op.report_id)
+        _auth(_report_scope(rep), CapabilityOperation.TASK_EXECUTE, node.risk)  # type: ignore[attr-defined]
+    elif kind in (
+        CommandKind.HEARTBEAT_ATTEMPT,
+        CommandKind.SUBMIT_ATTEMPT_OUTCOME,
+        CommandKind.RECONCILE_ATTEMPT,
+    ):
+        att = state.attempts.get(_req_str(p, "attempt_id"))
+        if att is None:
+            raise DomainError("UNAUTHORIZED", "Unknown attempt for dedup replay")
+        node = _task(att.task_id)
+        rep = _rep(state.operations[att.operation_id].report_id)
+        operation = (
+            CapabilityOperation.DECISION_RESOLVE
+            if kind == CommandKind.RECONCILE_ATTEMPT
+            else CapabilityOperation.TASK_EXECUTE
+        )
+        _auth(_report_scope(rep), operation, node.risk)  # type: ignore[attr-defined]
+    elif kind == CommandKind.ATTACH_EVIDENCE:
+        node = _task(_req_str(p, "task_id"))
+        rep = _rep(_req_str(p, "report_id"))
+        attach_grant = _auth(
+            _report_scope(rep),
+            CapabilityOperation.EVIDENCE_ATTACH,
+            node.risk,  # type: ignore[attr-defined]
+        )
+        if _req_bool(p, "verified"):
+            vtype = _opt_str(p, "verifier_type") or "manual_attestation"
+            eligible = (
+                vtype == "deterministic"
+                and attach_grant.role in (ActorRole.SYSTEM_AUTHORITY, ActorRole.VERIFIER_ACTOR)
+            ) or (
+                vtype == "independent_human_review"
+                and attach_grant.role
+                in (
+                    ActorRole.HUMAN_OPERATOR,
+                    ActorRole.SYSTEM_AUTHORITY,
+                    ActorRole.VERIFIER_ACTOR,
+                )
+            )
+            if not eligible:
+                raise DomainError(
+                    "UNAUTHORIZED",
+                    "Cached evidence attestation no longer meets verified eligibility",
+                )
+    elif kind == CommandKind.TRANSITION_REPORT:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(
+            _report_scope(rep), CapabilityOperation.REPORT_PLAN, RiskTier.MEDIUM, rep.policy_status
+        )
+    elif kind == CommandKind.RECORD_GATE_VERDICT:
+        rep = _rep(_req_str(p, "report_id"))
+        grant = authorize_operation(
+            state.grants,
+            actor_ref=actor,
+            actor_role_override=role_override,
+            scope_ref=_report_scope(rep),
+            operation=CapabilityOperation.GATE_VERDICT_RECORD,
+            risk=RiskTier.HIGH,
+            now_utc=occurred_at_utc,
+            academic_policy=rep.policy_status,
+        )
+        if grant.role not in (
+            ActorRole.HUMAN_OPERATOR,
+            ActorRole.SYSTEM_AUTHORITY,
+            ActorRole.VERIFIER_ACTOR,
+        ):
+            raise DomainError("UNAUTHORIZED", "Gate verdict replay lacks verifier role")
+        # Replay must still meet deterministic-issuance eligibility (IMP-02).
+        if (
+            _req_str(p, "result") == "pass"
+            and (_opt_str(p, "verifier_type") or "") == "deterministic"
+            and grant.role
+            not in (
+                ActorRole.VERIFIER_ACTOR,
+                ActorRole.SYSTEM_AUTHORITY,
+            )
+            and role_override != ActorRole.SYSTEM_AUTHORITY
+        ):
+            raise DomainError("UNAUTHORIZED", "Gate verdict replay lacks deterministic eligibility")
+    elif kind == CommandKind.FINALIZE_REPORT:
+        rep = _rep(_req_str(p, "report_id"))
+        _auth(
+            _report_scope(rep),
+            CapabilityOperation.REPORT_FINALIZE,
+            RiskTier.HIGH,
+            rep.policy_status,
+        )
+        # Replay must still satisfy verdict binding + separation (IMP-02).
+        _pkg_sha = _req_str(p, "package_sha256")
+        if not _is_sha256_hex(_pkg_sha):
+            raise DomainError("UNAUTHORIZED", "Finalize replay lacks valid package digest")
+        # NEW-A: after a successful finalize the report revision advanced by
+        # the finalization event; verdicts bind the pre-finalize revision.
+        _expected_rev = (
+            rep.revision - 1 if rep.state == ReportState.ACCEPTED_FINALIZED else rep.revision
+        )
+        _require_finalization_verdicts(state, rep, _pkg_sha, actor, _expected_rev)
+    elif kind == CommandKind.ERASE_PROTECTED_PAYLOAD:
+        _auth(
+            f"ws/{_req_str(p, 'workspace_id')}",
+            CapabilityOperation.PROTECTED_ERASE,
+            RiskTier.CRITICAL,
+        )
+        _erase_ref = _req_str(p, "ref_id")
+        _ref_ws: set[str] = set()
+        for _ev in state.evidences.values():
+            if _ev.protected_ref.ref_id == _erase_ref and _ev.report_id in state.reports:
+                _ref_ws.add(state.reports[_ev.report_id].workspace_id)
+        for _op in state.operations.values():
+            if _op.spec_ref is not None and _op.spec_ref.ref_id == _erase_ref:
+                _ref_ws.add(state.reports[_op.report_id].workspace_id)
+        for _rel in state.releases.values():
+            if _erase_ref in (_rel.manifest_ref.ref_id, _rel.package_ref.ref_id):
+                _ref_ws.add(state.reports[_rel.report_id].workspace_id)
+        if _req_str(p, "workspace_id") not in _ref_ws:
+            raise DomainError(
+                "UNAUTHORIZED", "Erasure replay workspace no longer references the ref"
+            )
+    else:  # pragma: no cover - exhaustive match guard
+        raise DomainError("UNAUTHORIZED", f"No dedup replay authorization for {kind.value}")

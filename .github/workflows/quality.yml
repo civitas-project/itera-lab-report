@@ -1,0 +1,38 @@
+# Quality gate for the GitHub mirror (Codeberg upstream CI is not configured
+# in-repo; this workflow is the validated definition, remote execution is
+# recorded separately in docs/assurance/performance_closure.md).
+name: quality
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.14"
+      - name: Sync locked dependencies
+        run: uv sync --locked --all-groups
+      - name: Lint
+        run: uv run --locked ruff check .
+      - name: Format check
+        run: uv run --locked ruff format --check .
+      - name: Type check
+        run: uv run --locked basedpyright
+      - name: Import boundaries
+        run: uv run --locked lint-imports
+      - name: Tests (deterministic PR gate; benchmarks excluded)
+        run: uv run --locked pytest -q --ignore=tests/benchmark
+      - name: Docs build
+        run: uv run --locked sphinx-build -W -n -b html docs docs/_build
+      - name: Dependency audit
+        run: uv run --locked pip-audit
+      - name: Build distributions
+        run: uv build

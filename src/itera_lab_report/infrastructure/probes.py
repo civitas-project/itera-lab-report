@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import sqlite3
@@ -136,6 +137,7 @@ class HostSystemProbe:
                 required=False,
                 remediation="Install JDK >= 17 for automated OOP Java compilation proofs.",
             ),
+            self._probe_release_qualification(),
             self._probe_binary(
                 "diagrams.plantuml",
                 "diagrams",
@@ -146,6 +148,40 @@ class HostSystemProbe:
             ),
         ]
         return tuple(probes)
+
+    def _probe_release_qualification(self) -> DoctorProbeResult:
+        """G6 release-target qualification (IMP-01 wiring).
+
+        A target counts as qualified only when explicitly listed in
+        ITERA_RELEASE_QUALIFIED_TARGETS; absence is BLOCKED, never PASS
+        by declaration.
+        """
+        from itera_lab_report.governance import GateVerdictStatus, evaluate_release_gate
+
+        profile = self.detect_platform_profile()
+        env_targets = os.environ.get("ITERA_RELEASE_QUALIFIED_TARGETS", "")
+        targets = {x.strip() for x in env_targets.split(",") if x.strip()}
+        qualified: bool | None = True if profile in targets else None
+        verdict = evaluate_release_gate(
+            target_id=profile,
+            target_revision=0,
+            qualified=qualified,
+            verifier_identity="doctor-probe",
+        )
+        passed = verdict.result == GateVerdictStatus.PASS
+        return DoctorProbeResult(
+            check_id="release.g6_qualification",
+            category="release",
+            status=CheckStatus.PASS if passed else CheckStatus.BLOCKED,
+            summary=f"G6 release qualification for {profile}: {verdict.result.value}",
+            detail="; ".join(verdict.diagnostics)
+            or f"{profile} listed in ITERA_RELEASE_QUALIFIED_TARGETS",
+            remediation=None
+            if passed
+            else "Qualify this target on a native runner and list it in "
+            "ITERA_RELEASE_QUALIFIED_TARGETS.",
+            required_for_local=False,
+        )
 
     def _probe_python(self) -> DoctorProbeResult:
         ver = sys.version_info

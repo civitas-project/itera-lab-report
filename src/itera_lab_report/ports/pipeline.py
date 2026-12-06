@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     from itera_lab_report.domain.ir import ComposedTemplate, SemanticDocument
     from itera_lab_report.domain.knowledge import SourceFragment
+    from itera_lab_report.domain.state import EvidenceRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +93,8 @@ class TypstRendererPort(Protocol):
         student_display_fields: Mapping[str, str],
         font_dirs: tuple[Path, ...] = (),
         ignore_system_fonts: bool = False,
+        known_evidences: Mapping[str, EvidenceRecord] | None = None,
+        known_claim_ids: frozenset[str] = frozenset(),
     ) -> TypstRenderArtifact:
         """Generate escaped Typst sources and compile PDF + SVG pages."""
         ...

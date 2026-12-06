@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import sys
-import time
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +18,8 @@ from itera_lab_report.adapters.transport.worker_client import (
     AuthorityClientConfig,
     HttpAuthorityClient,
 )
+from itera_lab_report.contracts import ResultStatus
+from itera_lab_report.contracts.envelopes import map_domain_error_to_exit_code
 from itera_lab_report.contracts.worker import (
     ClaimLeaseRequest,
     LeaseHeartbeatRequest,
@@ -27,7 +29,7 @@ from itera_lab_report.contracts.worker import (
     StageBlobResponse,
     SubmitAttemptOutcomeRequest,
 )
-from itera_lab_report.domain.errors import DomainError
+from itera_lab_report.domain.errors import DomainError, ExitCode
 from itera_lab_report.domain.values import canonical_sha256_hex
 from itera_lab_report.infrastructure.clock import UuidIdGenerator
 from itera_lab_report.plugins import BubblewrapSandboxRunner, PluginExecutionResult, PluginRegistry
@@ -110,28 +112,81 @@ class WorkerRuntime:
                 outcome_envelope=rejected_env,
             )
 
+        if lease.plugin_id and lease.plugin_id != plugin_id:
+            raise DomainError(
+                "POLICY_BLOCKER",
+                f"Lease binds plugin {lease.plugin_id!r}, refusing caller-selected {plugin_id!r}",
+            )
+
         staged_input_map: dict[str, bytes] = dict(inline_inputs or {})
         if lease.spec_ref is not None:
             spec_bytes = self._transport.download_blob(
                 domain=lease.spec_ref["domain"],
                 ref_id=lease.spec_ref["ref_id"],
             )
+            if lease.spec_sha256:
+                actual_sha = hashlib.sha256(spec_bytes).hexdigest()
+                if actual_sha != lease.spec_sha256:
+                    raise DomainError(
+                        "SECURITY_ERROR",
+                        f"Spec digest mismatch for operation {operation_id!r}: "
+                        f"expected {lease.spec_sha256}, got {actual_sha}",
+                    )
             staged_input_map["spec.json"] = spec_bytes
 
-        attempt_dir = work_root / attempt_id
-        plugin_res: PluginExecutionResult = self._plugins.invoke(
-            plugin_id,
-            lease.capability_name,
-            attempt_id=attempt_id,
-            operation_id=operation_id,
-            granted_capabilities=granted_capabilities,
-            input_bytes=staged_input_map,
-            attempt_root=attempt_dir,
-            sandbox=self._sandbox,
-        )
+        # Continuous heartbeat for the whole execution window (not only after
+        # the plugin returns): the thread renews the durable lease at TTL/3
+        # and tracks the operation revision forward for the final submit.
+        hb_state: dict[str, object] = {
+            "active": True,
+            "revision": lease.expected_operation_revision,
+            "reason": "",
+        }
+        stop_hb = threading.Event()
 
-        if pre_submit_delay_seconds > 0.0:
-            time.sleep(pre_submit_delay_seconds)
+        def _heartbeat_loop() -> None:
+            interval = max(0.05, min(lease_ttl_seconds / 3.0, 5.0))
+            while not stop_hb.wait(interval):
+                try:
+                    hb_resp = self._transport.heartbeat_lease(
+                        LeaseHeartbeatRequest(
+                            attempt_id=attempt_id,
+                            fence_token=lease.fence_token,
+                            worker_id=self._worker_id,
+                            lease_ttl_seconds=lease_ttl_seconds,
+                        )
+                    )
+                except (httpx.HTTPError, TimeoutError) as exc:
+                    hb_state["active"] = False
+                    hb_state["reason"] = f"heartbeat transport error: {exc}"
+                    return
+                if not hb_resp.active:
+                    hb_state["active"] = False
+                    hb_state["reason"] = hb_resp.reason
+                    return
+                if hb_resp.operation_revision is not None:
+                    hb_state["revision"] = hb_resp.operation_revision
+
+        hb_thread = threading.Thread(target=_heartbeat_loop, name="lease-heartbeat", daemon=True)
+        hb_thread.start()
+        try:
+            attempt_dir = work_root / attempt_id
+            plugin_res: PluginExecutionResult = self._plugins.invoke(
+                plugin_id,
+                lease.capability_name,
+                attempt_id=attempt_id,
+                operation_id=operation_id,
+                granted_capabilities=granted_capabilities,
+                input_bytes=staged_input_map,
+                attempt_root=attempt_dir,
+                sandbox=self._sandbox,
+                expected_plugin_hash=lease.plugin_hash or None,
+            )
+            if pre_submit_delay_seconds > 0.0:
+                stop_hb.wait(pre_submit_delay_seconds)
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=2.0)
 
         hb = self._transport.heartbeat_lease(
             LeaseHeartbeatRequest(
@@ -141,17 +196,22 @@ class WorkerRuntime:
                 lease_ttl_seconds=lease_ttl_seconds,
             )
         )
-        if not hb.active:
+        if hb.operation_revision is not None:
+            hb_state["revision"] = hb.operation_revision
+        if not hb.active or not hb_state["active"]:
             # Fenced/superseded while executing: still report via fenced endpoint for visibility
+            hb_reason = hb.reason if not hb.active else str(hb_state.get("reason") or "inactive")
             outcome_req = SubmitAttemptOutcomeRequest(
                 command_id=self._id_gen.next_id("submit"),
                 correlation_id=corr_id,
                 operation_id=operation_id,
                 attempt_id=attempt_id,
                 fence_token=lease.fence_token,
-                expected_operation_revision=lease.expected_operation_revision,
+                expected_operation_revision=int(str(hb_state["revision"])),  # type: ignore[arg-type]
                 outcome="failed",
-                diagnostics=(f"Aborted on inactive lease heartbeat: {hb.reason}",),
+                diagnostics=(f"Aborted on inactive lease heartbeat: {hb_reason}",),
+                plugin_id=lease.plugin_id,
+                plugin_hash=lease.plugin_hash,
             )
             env = self._transport.submit_attempt_outcome(outcome_req)
             return WorkerExecutionOutcome(
@@ -170,6 +230,9 @@ class WorkerRuntime:
                     artifact_bytes,
                     domain="workspace",
                     content_type="application/octet-stream",
+                    scope_ref=lease.scope_ref or None,
+                    purpose="artifact",
+                    attempt_id=attempt_id,
                 )
             )
 
@@ -184,10 +247,15 @@ class WorkerRuntime:
             operation_id=operation_id,
             attempt_id=attempt_id,
             fence_token=lease.fence_token,
-            expected_operation_revision=lease.expected_operation_revision,
+            expected_operation_revision=int(str(hb_state["revision"])),  # type: ignore[arg-type]
             outcome=desired_outcome,
             diagnostics=plugin_res.diagnostics,
             metadata={"staged_refs": [s.ref_id for s in staged_list]},
+            artifact_refs=tuple(
+                {"ref_id": s.ref_id, "domain": s.domain.value} for s in staged_list
+            ),
+            plugin_id=lease.plugin_id,
+            plugin_hash=lease.plugin_hash,
         )
         try:
             env = self._transport.submit_attempt_outcome(submit_req)
@@ -240,6 +308,38 @@ def _builtin_sandbox_echo_plugin(ctx: PluginInvocationContext) -> PluginExecutio
     )
 
 
+def worker_exit_code(outcome: WorkerExecutionOutcome) -> int:
+    """Map a worker execution outcome to a process exit code (B9).
+
+    Exit 0 only when the lease was claimed, the authority accepted the
+    outcome, and the task reached a successful terminal state
+    (verified/result_candidate). Every other path is nonzero and typed.
+    """
+    env = outcome.outcome_envelope
+    if not outcome.claimed or env.status != ResultStatus.ACCEPTED:
+        return int(_exit_code_for_status(env.status))
+    task_state = str(env.data.get("task_state", ""))
+    if task_state in ("verified", "result_candidate"):
+        return int(ExitCode.SUCCESS)
+    if task_state == "failed":
+        return int(ExitCode.EXECUTION_FAILURE)
+    if task_state == "outcome_unknown":
+        return int(ExitCode.UNKNOWN_OUTCOME)
+    return int(ExitCode.EXECUTION_FAILURE)
+
+
+def _exit_code_for_status(status: ResultStatus) -> ExitCode:
+    if status == ResultStatus.BLOCKED:
+        return ExitCode.POLICY_BLOCKER
+    if status == ResultStatus.CONFLICT:
+        return ExitCode.REVISION_CONFLICT
+    if status == ResultStatus.REJECTED:
+        return ExitCode.INPUT_ERROR
+    if status == ResultStatus.UNKNOWN:
+        return ExitCode.UNKNOWN_OUTCOME
+    return ExitCode.EXECUTION_FAILURE
+
+
 def run_worker_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ITERA Lab Report stateless worker runner")
     parser.add_argument("--url", required=True)
@@ -272,7 +372,6 @@ def run_worker_cli(argv: list[str] | None = None) -> int:
     )
     plugins.register(manifest, _builtin_sandbox_echo_plugin)
 
-    _ = hashlib.sha256
     with HttpAuthorityClient(AuthorityClientConfig(base_url=args.url, bearer_token=token)) as cli:
         worker = WorkerRuntime(
             worker_id=args.worker_id,
@@ -280,16 +379,31 @@ def run_worker_cli(argv: list[str] | None = None) -> int:
             plugins=plugins,
             sandbox=BubblewrapSandboxRunner(),
         )
-        outcome = worker.execute_leased_operation(
-            operation_id=args.operation_id,
-            attempt_id=args.attempt_id,
-            expected_operation_revision=args.expected_op_rev,
-            plugin_id="itera_lab_report.sandbox.echo",
-            work_root=Path(args.work_dir),
-            granted_capabilities=frozenset({"produce", "verify"}),
-            lease_ttl_seconds=args.lease_ttl,
-            pre_submit_delay_seconds=args.pre_submit_delay,
-        )
+        try:
+            outcome = worker.execute_leased_operation(
+                operation_id=args.operation_id,
+                attempt_id=args.attempt_id,
+                expected_operation_revision=args.expected_op_rev,
+                plugin_id="itera_lab_report.sandbox.echo",
+                work_root=Path(args.work_dir),
+                granted_capabilities=frozenset({"produce", "verify"}),
+                lease_ttl_seconds=args.lease_ttl,
+                pre_submit_delay_seconds=args.pre_submit_delay,
+            )
+        except DomainError as exc:
+            print(
+                json.dumps({"error": exc.code, "reason": exc.message}),
+                file=sys.stderr,
+                flush=True,
+            )
+            return int(map_domain_error_to_exit_code(exc.code))
+        except httpx.HTTPError as exc:
+            print(
+                json.dumps({"error": "OUTCOME_UNKNOWN", "reason": str(exc)}),
+                file=sys.stderr,
+                flush=True,
+            )
+            return int(ExitCode.UNKNOWN_OUTCOME)
         print(
             json.dumps(
                 {
@@ -301,7 +415,7 @@ def run_worker_cli(argv: list[str] | None = None) -> int:
             ),
             flush=True,
         )
-    return 0
+        return worker_exit_code(outcome)
 
 
 if __name__ == "__main__":

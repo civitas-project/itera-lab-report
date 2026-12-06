@@ -14,7 +14,7 @@ from itera_lab_report.domain.ids import (
     ScopeRef,
     validate_opaque_id,
 )
-from itera_lab_report.domain.values import JsonValue, freeze_value
+from itera_lab_report.domain.values import ActorRole, JsonValue, freeze_value
 
 CURRENT_COMMAND_SCHEMA_VERSION = SchemaVersion(1, 0, 0)
 
@@ -38,12 +38,14 @@ class CommandKind(StrEnum):
     TRIGGER_INVALIDATION = "TriggerInvalidation"
     ISSUE_OPERATION_INTENT = "IssueOperationIntent"
     CLAIM_ATTEMPT = "ClaimAttempt"
+    HEARTBEAT_ATTEMPT = "HeartbeatAttempt"
     SUBMIT_ATTEMPT_OUTCOME = "SubmitAttemptOutcome"
     RECONCILE_ATTEMPT = "ReconcileAttempt"
     ATTACH_EVIDENCE = "AttachEvidence"
     TRANSITION_REPORT = "TransitionReport"
     FINALIZE_REPORT = "FinalizeReport"
     ERASE_PROTECTED_PAYLOAD = "EraseProtectedPayload"
+    RECORD_GATE_VERDICT = "RecordGateVerdict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +60,7 @@ class CommandEnvelope:
     expected_revisions: Mapping[str, int]
     command_kind: CommandKind
     payload: Mapping[str, JsonValue] = field(default_factory=lambda: freeze_value({}))  # type: ignore[assignment]
+    actor_role: ActorRole | None = None
 
     def __post_init__(self) -> None:
         validate_opaque_id(self.command_id, field_name="command_id")

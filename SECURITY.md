@@ -34,3 +34,21 @@ Reports are reviewed on a best-effort basis by the maintainer. To speed up triag
 ## Out of Scope
 
 Upstream operating system kernels, `typst` binaries, OpenJDK runtimes, SQLite libraries, external course PDFs, and third-party MCP host clients remain outside this repository's patching scope.
+
+
+## Remediation closure hardening (see MANUAL Part 6 for operator detail)
+
+- Report reads and blob staging require purpose-specific scoped grants;
+  staged refs are actor/scope-bound and dedup replays reauthorize the exact
+  original action against current policy.
+- Finalization requires durable, revision- and package-bound G3+G4 verdicts
+  from deterministic or independent-review verifiers.
+- Restore publication is journaled and recovered on CAS open; snapshot pins
+  carry owner identity and are reconciled after owner death. Fresh-target
+  restores fail closed without a trusted erasure horizon or explicit
+  acknowledgement.
+- MCP HTTP off loopback is TLS-only with single-principal bearer binding;
+  multi-principal token sets are refused at startup.
+- Tier-0 (in-process) plugin handlers are trusted-native only: cooperative
+  cancellation, poisoned attempt roots, and a hard abandoned-thread cap.
+  Untrusted payloads must run in the bubblewrap tier.

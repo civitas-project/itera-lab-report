@@ -21,6 +21,24 @@ if TYPE_CHECKING:
     from itera_lab_report.services.authority.app import AuthorityRuntime
 
 
+_MAX_STAGE_BODY_BYTES = 128 * 1024 * 1024  # mirrors CAS blob cap
+
+
+async def read_bounded_body(request: Request, *, limit: int) -> bytes:
+    """Stream a request body with a hard byte cap enforced while reading."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise DomainError(
+                "PAYLOAD_TOO_LARGE",
+                f"Request body exceeds {limit} byte streaming cap",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _http_status_for_result(res_status: ResultStatus) -> int:
     if res_status == ResultStatus.ACCEPTED:
         return status.HTTP_200_OK
@@ -68,7 +86,11 @@ def create_authority_fastapi_app(runtime: AuthorityRuntime) -> FastAPI:
         req: CommandRequest,
         actor: CredentialEntry = actor_dep,
     ) -> JSONResponse:
-        res = runtime.submit_command(req, authenticated_actor_ref=actor.actor_ref)
+        res = runtime.submit_command(
+            req,
+            authenticated_actor_ref=actor.actor_ref,
+            authenticated_actor_role=actor.role,
+        )
         return JSONResponse(
             content=res.model_dump(mode="json"),
             status_code=_http_status_for_result(res.status),
@@ -80,20 +102,33 @@ def create_authority_fastapi_app(runtime: AuthorityRuntime) -> FastAPI:
         domain: str = Query(default="workspace"),
         content_type: str = Query(default="application/octet-stream"),
         pin_ttl_seconds: int = Query(default=300, ge=10, le=86400),
+        scope_ref: str | None = Query(default=None),
+        purpose: str = Query(default="evidence"),
+        attempt_id: str | None = Query(default=None),
         actor: CredentialEntry = actor_dep,
     ) -> StageBlobResponse:
-        _ = actor
-        raw_bytes = await request.body()
         try:
+            raw_bytes = await read_bounded_body(request, limit=_MAX_STAGE_BODY_BYTES)
             staged = runtime.stage_protected_bytes(
                 raw_bytes,
                 domain=domain,
                 content_type=content_type,
                 pin_ttl_seconds=pin_ttl_seconds,
+                actor=actor,
+                scope_ref=scope_ref,
+                purpose=purpose,
+                attempt_id=attempt_id,
             )
         except DomainError as exc:
+            http_code = (
+                status.HTTP_413_CONTENT_TOO_LARGE
+                if exc.code == "PAYLOAD_TOO_LARGE"
+                else status.HTTP_403_FORBIDDEN
+                if exc.code in ("UNAUTHORIZED", "POLICY_BLOCKER")
+                else status.HTTP_400_BAD_REQUEST
+            )
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=http_code,
                 detail={"code": exc.code, "reason": exc.message},
             ) from exc
         return StageBlobResponse(
@@ -163,42 +198,73 @@ def create_authority_fastapi_app(runtime: AuthorityRuntime) -> FastAPI:
             status_code=_http_status_for_result(res.status),
         )
 
+    def _query_or_403(call: object) -> object:
+        try:
+            return call()  # type: ignore[operator]
+        except DomainError as exc:
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_403_FORBIDDEN
+                    if exc.code == "UNAUTHORIZED"
+                    else status.HTTP_400_BAD_REQUEST
+                ),
+                detail={"code": exc.code, "reason": exc.message},
+            ) from exc
+
     @app.get("/v1/reports/{report_id}")
     def get_report(
         report_id: str,
         actor: CredentialEntry = actor_dep,
     ) -> JSONResponse:
-        _ = actor
-        row = runtime.query_report(report_id)
+        row = _query_or_403(lambda: runtime.query_report(report_id, actor=actor))
         if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"code": "NOT_FOUND", "reason": f"Report {report_id!r} not found"},
             )
-        return JSONResponse(content=dict(row), status_code=status.HTTP_200_OK)
+        return JSONResponse(content=dict(row), status_code=status.HTTP_200_OK)  # type: ignore[arg-type]
 
     @app.get("/v1/reports/{report_id}/tasks")
     def get_report_tasks(
         report_id: str,
         actor: CredentialEntry = actor_dep,
     ) -> list[dict[str, object]]:
-        _ = actor
-        return [dict(r) for r in runtime.query_report_tasks(report_id)]
+        rows = _query_or_403(lambda: runtime.query_report_tasks(report_id, actor=actor))
+        return [dict(r) for r in rows]  # type: ignore[union-attr]
 
     @app.get("/v1/reports/{report_id}/gaps")
     def get_report_gaps(
         report_id: str,
         actor: CredentialEntry = actor_dep,
     ) -> list[dict[str, object]]:
-        _ = actor
-        return [dict(r) for r in runtime.query_report_gaps(report_id)]
+        rows = _query_or_403(lambda: runtime.query_report_gaps(report_id, actor=actor))
+        return [dict(r) for r in rows]  # type: ignore[union-attr]
+
+    @app.get("/v1/reports/{report_id}/overview")
+    def get_report_overview(
+        report_id: str,
+        changes_since_position: int = 0,
+        max_events: int = 25,
+        max_bytes: int = 65536,
+        actor: CredentialEntry = actor_dep,
+    ) -> JSONResponse:
+        overview = _query_or_403(
+            lambda: runtime.query_report_overview(
+                report_id,
+                actor=actor,
+                changes_since_position=changes_since_position,
+                max_events=max_events,
+                max_bytes=max_bytes,
+            )
+        )
+        return JSONResponse(content=dict(overview), status_code=status.HTTP_200_OK)  # type: ignore[arg-type]
 
     @app.get("/v1/reports/{report_id}/decisions")
     def get_report_decisions(
         report_id: str,
         actor: CredentialEntry = actor_dep,
     ) -> list[dict[str, object]]:
-        _ = actor
-        return [dict(r) for r in runtime.query_report_decisions(report_id)]
+        rows = _query_or_403(lambda: runtime.query_report_decisions(report_id, actor=actor))
+        return [dict(r) for r in rows]  # type: ignore[union-attr]
 
     return app

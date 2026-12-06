@@ -14,7 +14,7 @@ from itera_lab_report.domain.ir import (
     export_editable_projection,
     import_candidate_projection,
 )
-from itera_lab_report.domain.values import AcademicPolicyStatus, RiskTier, thaw_value
+from itera_lab_report.domain.values import AcademicPolicyStatus, RiskTier
 from itera_lab_report.governance import (
     GateVerdictStatus,
     VerificationVerdict,
@@ -55,6 +55,9 @@ class AdaptiveReportOverview:
     tasks: tuple[Mapping[str, object], ...]
     changes_since_events: tuple[dict[str, object], ...]
     truncated: bool
+    next_changes_since_position: int = 0
+    total_open_gaps: int = 0
+    total_pending_decisions: int = 0
 
 
 class IteraLabReportClient:
@@ -435,6 +438,7 @@ class IteraLabReportClient:
         release_id: str,
         manifest_ref: dict[str, str],
         package_ref: dict[str, str],
+        package_sha256: str,
         expected_report_revision: int,
     ) -> ResultEnvelope:
         cmd_id, corr_id = self._next_ids()
@@ -450,21 +454,30 @@ class IteraLabReportClient:
                     "release_id": release_id,
                     "manifest_ref": manifest_ref,
                     "package_ref": package_ref,
+                    "package_sha256": package_sha256,
                 },
             )
         )
 
     def get_report(self, report_id: str) -> Mapping[str, object] | None:
-        return self.bundle.service.get_report(report_id)
+        if self._remote is not None:
+            return self._remote.get_report(report_id)
+        return self.bundle.service.get_report(report_id, actor_ref=self._actor_ref)
 
     def get_tasks(self, report_id: str) -> tuple[Mapping[str, object], ...]:
-        return self.bundle.service.get_report_tasks(report_id)
+        if self._remote is not None:
+            return self._remote.get_report_tasks(report_id)
+        return self.bundle.service.get_report_tasks(report_id, actor_ref=self._actor_ref)
 
     def get_gaps(self, report_id: str) -> tuple[Mapping[str, object], ...]:
-        return self.bundle.service.get_report_gaps(report_id)
+        if self._remote is not None:
+            return self._remote.get_report_gaps(report_id)
+        return self.bundle.service.get_report_gaps(report_id, actor_ref=self._actor_ref)
 
     def get_decisions(self, report_id: str) -> tuple[Mapping[str, object], ...]:
-        return self.bundle.service.get_report_decisions(report_id)
+        if self._remote is not None:
+            return self._remote.get_report_decisions(report_id)
+        return self.bundle.service.get_report_decisions(report_id, actor_ref=self._actor_ref)
 
     def replay_state(self) -> CanonicalState:
         return self.bundle.service.replay_canonical_state()
@@ -475,50 +488,43 @@ class IteraLabReportClient:
         *,
         changes_since_position: int = 0,
         max_events: int = 25,
+        max_bytes: int = 65536,
     ) -> AdaptiveReportOverview:
-        """Return bounded report overview with coverage, blockers, and changes-since events."""
-        rep = self.bundle.service.get_report(report_id)
-        if rep is None:
-            raise DomainError("NOT_FOUND", f"Unknown report {report_id!r}")
-        tasks = self.bundle.service.get_report_tasks(report_id)
-        gaps = self.bundle.service.get_report_gaps(report_id)
-        decisions = self.bundle.service.get_report_decisions(report_id)
-        events = self.bundle.event_store.list_events(
-            after_position=changes_since_position,
-            limit=max_events + 1,
-        )
-        truncated = len(events) > max_events
-        sliced_events = events[:max_events]
+        """Return bounded report overview with coverage, blockers, and changes-since events.
 
-        verified = sum(1 for t in tasks if str(t.get("state")) == "verified")
-        coverage = (verified / len(tasks)) if tasks else 1.0
-        open_gaps = tuple(g for g in gaps if str(g.get("status")) == "open")
-        pending_decs = tuple(d for d in decisions if str(d.get("status")) == "pending")
-        watermark = self.bundle.event_store.get_projection_watermark()
-
-        delta_dicts: list[dict[str, object]] = [
-            {
-                "commit_position": ev.commit_position,
-                "stream_id": ev.stream_id,
-                "event_kind": ev.event_kind.value,
-                "actor_ref": ev.actor_ref,
-                "payload": thaw_value(ev.payload),
-            }
-            for ev in sliced_events
-        ]
-
+        Local and remote paths share the authority service implementation
+        (report-scoped, redacted, count- and byte-bounded event deltas).
+        """
+        if self._remote is not None:
+            data = self._remote.get_report_overview(
+                report_id,
+                changes_since_position=changes_since_position,
+                max_events=max_events,
+                max_bytes=max_bytes,
+            )
+        else:
+            data = self.bundle.service.get_report_overview(
+                report_id,
+                actor_ref=self._actor_ref,
+                changes_since_position=changes_since_position,
+                max_events=max_events,
+                max_bytes=max_bytes,
+            )
         return AdaptiveReportOverview(
-            report_id=report_id,
-            report_state=str(rep.get("state", "unknown")),
-            projection_watermark=watermark,
-            total_tasks=len(tasks),
-            verified_tasks=verified,
-            coverage_ratio=coverage,
-            open_gaps=open_gaps,
-            pending_decisions=pending_decs,
-            tasks=tasks,
-            changes_since_events=tuple(delta_dicts),
-            truncated=truncated,
+            report_id=str(data.get("report_id", report_id)),
+            report_state=str(data.get("report_state", "unknown")),
+            projection_watermark=int(str(data.get("projection_watermark", 0))),
+            total_tasks=int(str(data.get("total_tasks", 0))),
+            verified_tasks=int(str(data.get("verified_tasks", 0))),
+            coverage_ratio=float(str(data.get("coverage_ratio", 0.0))),
+            open_gaps=tuple(data.get("open_gaps", ())),  # type: ignore[arg-type]
+            pending_decisions=tuple(data.get("pending_decisions", ())),  # type: ignore[arg-type]
+            tasks=tuple(data.get("tasks", ())),  # type: ignore[arg-type]
+            changes_since_events=tuple(data.get("changes_since_events", ())),  # type: ignore[arg-type]
+            truncated=bool(data.get("truncated", False)),
+            next_changes_since_position=int(str(data.get("next_changes_since_position", 0))),
+            total_open_gaps=int(str(data.get("total_open_gaps", 0))),
+            total_pending_decisions=int(str(data.get("total_pending_decisions", 0))),
         )
 
     def ingest_source_pdf(
@@ -556,53 +562,132 @@ class IteraLabReportClient:
         PackagedSubmissionResult,
         VerificationVerdict,
     ]:
-        """Execute deterministic render -> SVG/margin/font verification -> final gate & ZIP."""
-        artifact = self.bundle.typst_renderer.render(
-            document,
-            template,
-            build_root=build_root,
-            output_pdf=output_pdf,
-            output_svg_dir=output_svg_dir,
-            staged_assets=staged_assets or {},
-            student_display_fields=student_display_fields or {},
-        )
-        ver = self.bundle.doc_verifier.verify(
-            artifact,
-            template,
-            required_font_families=("Liberation Serif",) if strict_fonts else (),
-        )
-        packaged = self.bundle.zip_packager.package(
-            pdf_path=artifact.pdf_path,
-            output_zip=output_zip,
-            pdf_archive_name=pdf_archive_name,
-        )
+        """Execute deterministic render -> SVG/margin/font verification -> final gate & ZIP.
+
+        Rendering/packaging happen in an isolated staging directory next to
+        ``output_pdf``; requested outputs are published (per-file atomic
+        replace) only after G3/G4/G5 pass *and* durable G3/G4 verdicts bound
+        to the report revision and package digest are recorded. A rejected
+        gate or crash before publication preserves any prior valid outputs.
+        """
+        import shutil
+        import uuid
+
         state = self.replay_state()
-        g3_verdict = evaluate_semantic_gate(
-            state=state,
-            report_id=document.metadata.report_id,
-            claims=claims,
-            fragments=fragments,
-            derivations=derivations,
-            verifier_identity=self._actor_ref,
+        claim_ids = frozenset(c.claim_id for c in claims)
+        staging_root = build_root / f".produce-{uuid.uuid4().hex[:12]}"
+        staging_root.mkdir(parents=True, exist_ok=False)
+        try:
+            staged_pdf = staging_root / output_pdf.name
+            staged_svg = staging_root / "svg"
+            staged_zip = staging_root / output_zip.name
+            artifact = self.bundle.typst_renderer.render(
+                document,
+                template,
+                build_root=staging_root / "build",
+                output_pdf=staged_pdf,
+                output_svg_dir=staged_svg,
+                staged_assets=staged_assets or {},
+                student_display_fields=student_display_fields or {},
+                known_evidences=state.evidences,
+                known_claim_ids=claim_ids,
+            )
+            ver = self.bundle.doc_verifier.verify(
+                artifact,
+                template,
+                required_font_families=("Liberation Serif",) if strict_fonts else (),
+            )
+            packaged = self.bundle.zip_packager.package(
+                pdf_path=artifact.pdf_path,
+                output_zip=staged_zip,
+                pdf_archive_name=pdf_archive_name,
+            )
+            g3_verdict = evaluate_semantic_gate(
+                state=state,
+                report_id=document.metadata.report_id,
+                claims=claims,
+                fragments=fragments,
+                derivations=derivations,
+                verifier_identity=self._actor_ref,
+            )
+            g4_verdict = evaluate_document_gate(
+                doc=document,
+                template=template,
+                render_report=ver,
+                state=state,
+                verifier_identity=self._actor_ref,
+                known_claim_ids=claim_ids,
+            )
+            verdict = evaluate_final_package_gate(
+                state=state,
+                report_id=document.metadata.report_id,
+                g3_verdict=g3_verdict,
+                g4_verdict=g4_verdict,
+                pkg_result=packaged,
+                verifier_identity=self._actor_ref,
+                expected_document_id=document.document_id,
+                expected_document_revision=document.revision,
+            )
+            if verdict.result != GateVerdictStatus.PASS:
+                raise DomainError("FINALIZATION_BLOCKED", "; ".join(verdict.diagnostics))
+            self._record_release_verdicts(
+                state=state,
+                report_id=document.metadata.report_id,
+                document_id=document.document_id,
+                package_sha256=packaged.zip_sha256,
+            )
+            # Publish only after gates pass and verdicts are durable.
+            output_pdf.parent.mkdir(parents=True, exist_ok=True)
+            output_zip.parent.mkdir(parents=True, exist_ok=True)
+            output_svg_dir.mkdir(parents=True, exist_ok=True)
+            staged_pdf.replace(output_pdf)
+            for svg_page in artifact.svg_pages:
+                svg_page.replace(output_svg_dir / svg_page.name)
+            staged_zip.replace(output_zip)
+        finally:
+            shutil.rmtree(staging_root, ignore_errors=True)
+        from dataclasses import replace as _dc_replace
+
+        published = _dc_replace(
+            artifact,
+            pdf_path=output_pdf,
+            svg_pages=tuple(output_svg_dir / f.name for f in artifact.svg_pages),
         )
-        g4_verdict = evaluate_document_gate(
-            doc=document,
-            template=template,
-            render_report=ver,
-            state=state,
-            verifier_identity=self._actor_ref,
-        )
-        verdict = evaluate_final_package_gate(
-            state=state,
-            report_id=document.metadata.report_id,
-            g3_verdict=g3_verdict,
-            g4_verdict=g4_verdict,
-            pkg_result=packaged,
-            verifier_identity=self._actor_ref,
-        )
-        if verdict.result != GateVerdictStatus.PASS:
-            raise DomainError("FINALIZATION_BLOCKED", "; ".join(verdict.diagnostics))
-        return artifact, ver, packaged, verdict
+        return published, ver, packaged, verdict
+
+    def _record_release_verdicts(
+        self,
+        *,
+        state: CanonicalState,
+        report_id: str,
+        document_id: str,
+        package_sha256: str,
+    ) -> None:
+        """Record durable G3/G4 PASS verdicts via the authority issuance path."""
+        import uuid
+
+        rep = state.reports.get(report_id)
+        if rep is None:
+            raise DomainError("NOT_FOUND", f"Unknown report {report_id!r}")
+        for gate, target_id in (("G3", report_id), ("G4", document_id)):
+            env = self.bundle.service.record_evaluated_gate_verdict(
+                report_id=report_id,
+                gate=gate,
+                target_id=target_id,
+                target_revision=rep.revision,
+                method="sdk-produce_verified_report",
+                artifact_digest=package_sha256,
+                actor_ref=self._actor_ref,
+                verdict_id=f"verdict_{gate}_{uuid.uuid4().hex[:12]}",
+            )
+            if env.status != ResultStatus.ACCEPTED:
+                code = env.diagnostics[0].code if env.diagnostics else "EXECUTION_FAILURE"
+                reason = (
+                    env.diagnostics[0].reason
+                    if env.diagnostics
+                    else "Gate verdict recording rejected"
+                )
+                raise DomainError(code, reason)
 
     def export_projection(self, doc: SemanticDocument) -> str:
         return export_editable_projection(doc)

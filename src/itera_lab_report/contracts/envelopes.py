@@ -12,10 +12,11 @@ from itera_lab_report.contracts.diagnostics import CONTRACT_SCHEMA_VERSION, Stri
 from itera_lab_report.domain.commands import CommandEnvelope, CommandKind
 from itera_lab_report.domain.errors import DomainError, ExitCode
 from itera_lab_report.domain.ids import SchemaVersion
-from itera_lab_report.domain.values import JsonValue, freeze_value, parse_utc_timestamp
+from itera_lab_report.domain.values import ActorRole, JsonValue, freeze_value, parse_utc_timestamp
 
 _MAX_PAYLOAD_DEPTH = 16
 _MAX_PAYLOAD_ITEMS = 512
+_MAX_PAYLOAD_STRING_BYTES = 1024 * 1024
 
 type ContractScalar = str | int | float | bool | None
 type ContractValue = ContractScalar | list["ContractValue"] | dict[str, "ContractValue"]
@@ -49,7 +50,12 @@ def _validate_bounded_value(value: Any, *, depth: int, counter: list[int]) -> Co
     counter[0] += 1
     if counter[0] > _MAX_PAYLOAD_ITEMS:
         raise ValueError(f"Payload element count exceeds maximum {_MAX_PAYLOAD_ITEMS}")
-    if value is None or isinstance(value, (str, int, bool)):
+    if isinstance(value, str):
+        counter[1] += len(value.encode("utf-8"))
+        if counter[1] > _MAX_PAYLOAD_STRING_BYTES:
+            raise ValueError(f"Payload string bytes exceed maximum {_MAX_PAYLOAD_STRING_BYTES}")
+        return value
+    if value is None or isinstance(value, (int, bool)):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -99,7 +105,7 @@ class CommandRequest(StrictModel):
     @field_validator("payload")
     @classmethod
     def _check_payload_bounds(cls, val: dict[str, Any]) -> dict[str, Any]:
-        checked = _validate_bounded_value(val, depth=0, counter=[0])
+        checked = _validate_bounded_value(val, depth=0, counter=[0, 0])
         if not isinstance(checked, dict):
             raise TypeError("payload must be a JSON object")
         return checked
@@ -125,7 +131,12 @@ class ResultEnvelope(StrictModel):
     blockers: tuple[str, ...] = ()
 
 
-def to_domain_command(request: CommandRequest, *, authenticated_actor_ref: str) -> CommandEnvelope:
+def to_domain_command(
+    request: CommandRequest,
+    *,
+    authenticated_actor_ref: str,
+    authenticated_actor_role: ActorRole | None = None,
+) -> CommandEnvelope:
     """Bind server-derived actor identity and map strict DTO to pure domain command."""
     frozen_payload = freeze_value(request.payload)
     if not isinstance(frozen_payload, dict) and not hasattr(frozen_payload, "items"):
@@ -140,6 +151,7 @@ def to_domain_command(request: CommandRequest, *, authenticated_actor_ref: str) 
         expected_revisions=request.expected_revisions,
         command_kind=request.command_kind,
         payload=payload_map,
+        actor_role=authenticated_actor_role,
     )
 
 

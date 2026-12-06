@@ -79,9 +79,13 @@ class EventStorePort(Protocol):
         ...
 
     def list_events(
-        self, *, after_position: int = 0, limit: int = 1000
+        self, *, after_position: int = 0, limit: int = 1000, report_id: str | None = None
     ) -> tuple[EventEnvelope, ...]:
-        """Return persisted events ordered by monotonic commit_position."""
+        """Return persisted events ordered by monotonic commit_position.
+
+        With ``report_id`` set, only events belonging to that report (its
+        ``report:{id}`` stream or a payload ``report_id``) are returned.
+        """
         ...
 
     def get_projection_watermark(self) -> int:
@@ -124,6 +128,8 @@ class ProtectedStorePort(Protocol):
         content_type: str,
         now_utc: str,
         pin_ttl_seconds: int = 300,
+        staged_by_actor: str = "",
+        staged_scope_ref: str = "",
     ) -> StagedBlobResult:
         """Persist bytes durably, register a staged pin, and return an opaque ProtectedRef."""
         ...
@@ -142,4 +148,8 @@ class ProtectedStorePort(Protocol):
 
     def erase_payload(self, ref: ProtectedRef, *, now_utc: str) -> ErasureRecord:
         """Delete protected bytes/derivatives and advance restore barrier watermark."""
+        ...
+
+    def reconcile_erased_refs(self, erased_ref_ids: frozenset[str], *, now_utc: str) -> int:
+        """Complete CAS erasure for refs already erased in the event log (crash recovery)."""
         ...

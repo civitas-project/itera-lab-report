@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from mcp.server import MCPServer
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+from mcp.server.auth.settings import AuthSettings
+from pydantic import AnyHttpUrl
 
 from itera_lab_report.contracts import CommandRequest
 from itera_lab_report.domain.commands import CommandKind
@@ -21,12 +25,56 @@ if TYPE_CHECKING:
     from itera_lab_report.interfaces.sdk.client import IteraLabReportClient
 
 
+class _StaticTokenVerifier(TokenVerifier):
+    """Bearer-token verifier mapping each token to its principal client_id.
+
+    Single-principal deployment model (closure C4): every accepted token
+    must bind to the one authority actor this server instance acts for.
+    Multi-principal deployments are refused at startup rather than silently
+    executing all tools as a fixed privileged actor.
+    """
+
+    def __init__(self, tokens: dict[str, str]) -> None:
+        self._tokens = tokens
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        client_id: str | None = None
+        for expected, principal in self._tokens.items():
+            if hmac.compare_digest(token, expected):
+                client_id = principal
+                break
+        if client_id is None:
+            return None
+        return AccessToken(
+            token=token,
+            client_id=client_id,
+            scopes=["mcp"],
+            expires_at=None,
+        )
+
+
 def create_itera_lab_report_mcp_server(
     client: IteraLabReportClient,
     *,
     max_events_budget: int = 20,
+    bearer_token: str | None = None,
+    principal_tokens: dict[str, str] | None = None,
 ) -> MCPServer:
     """Build official ``mcp.server.MCPServer`` routing all mutations through Authority."""
+    auth_kwargs: dict[str, Any] = {}
+    tokens: dict[str, str] = {}
+    if principal_tokens:
+        tokens = dict(principal_tokens)
+    elif bearer_token:
+        tokens = {bearer_token: getattr(client, "_actor_ref", "itera-mcp-http-client")}
+    if tokens:
+        auth_kwargs["token_verifier"] = _StaticTokenVerifier(tokens)
+        auth_kwargs["auth"] = AuthSettings(
+            issuer_url=AnyHttpUrl("http://127.0.0.1"),
+            resource_server_url=AnyHttpUrl("http://127.0.0.1/mcp"),
+            required_scopes=["mcp"],
+            validate_token_resource=False,
+        )
     server = MCPServer(
         name="itera-lab-report",
         version="0.1.0",
@@ -34,6 +82,7 @@ def create_itera_lab_report_mcp_server(
             "ITERA Lab Report authoritative workflow tools. All mutations enforce policy grants, "
             "DAG cycles, and explicit revision checks."
         ),
+        **auth_kwargs,
     )
 
     @server.tool(
@@ -156,13 +205,49 @@ def serve_mcp_http(
     port: int = 8765,
     tls_certfile: Path | None = None,
     tls_keyfile: Path | None = None,
+    bearer_token: str | None = None,
+    principal_tokens: dict[str, str] | None = None,
 ) -> None:
-    """Validate TLS bind policy before launching streamable HTTP MCP transport."""
-    _ = port
+    """Validate TLS bind policy before launching streamable HTTP MCP transport.
+
+    Declared host/port are actually bound. When TLS cert/key are configured
+    the listener is a real TLS uvicorn server (the locked MCP SDK exposes no
+    TLS kwargs, so we serve its Starlette app ourselves); plaintext is never
+    accepted on that port. Authentication is single-principal: all tokens
+    must bind to the SDK client's actor, otherwise startup fails closed.
+    """
     ensure_bind_security(host, tls_certfile=tls_certfile, tls_keyfile=tls_keyfile)
     if host not in ("127.0.0.1", "localhost", "::1") and (
         tls_certfile is None or tls_keyfile is None
     ):
         raise DomainError("SECURITY_ERROR", "Remote MCP transport requires TLS")
-    server = create_itera_lab_report_mcp_server(client)
-    server.run(transport="streamable-http")
+    if host not in ("127.0.0.1", "localhost", "::1") and not bearer_token and not principal_tokens:
+        raise DomainError("SECURITY_ERROR", "Remote MCP transport requires bearer authentication")
+    if principal_tokens:
+        principals = set(principal_tokens.values())
+        client_actor = str(getattr(client, "_actor_ref", ""))
+        if len(principals) != 1 or (client_actor and principals != {client_actor}):
+            raise DomainError(
+                "SECURITY_ERROR",
+                "MCP HTTP is single-principal: all tokens must bind to the "
+                "server client's actor; multi-principal deployments are refused",
+            )
+    server = create_itera_lab_report_mcp_server(
+        client, bearer_token=bearer_token, principal_tokens=principal_tokens
+    )
+    if tls_certfile is not None and tls_keyfile is not None:
+        import anyio
+        import uvicorn
+
+        app = server.streamable_http_app()
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            ssl_certfile=str(tls_certfile),
+            ssl_keyfile=str(tls_keyfile),
+            log_level="info",
+        )
+        anyio.run(uvicorn.Server(config).serve)
+        return
+    server.run(transport="streamable-http", host=host, port=port)

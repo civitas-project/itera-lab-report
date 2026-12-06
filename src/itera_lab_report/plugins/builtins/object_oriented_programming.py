@@ -234,11 +234,33 @@ def handle_oop_plugin(ctx: PluginInvocationContext) -> PluginExecutionResult:
     diags: list[str] = []
     ok = True
 
-    if "puml" in raw and isinstance(raw["puml"], str):
+    has_puml = "puml" in raw and isinstance(raw["puml"], str) and bool(raw["puml"].strip())
+    has_sources_key = "sources" in raw
+    if has_sources_key and (not isinstance(raw["sources"], dict) or not raw["sources"]):
+        return PluginExecutionResult(
+            plugin_id=OOP_PLUGIN_ID,
+            capability_name=ctx.capability_name,
+            outcome="failed",
+            diagnostics=(
+                "Empty OOP execution specification: 'sources' must be a non-empty mapping",
+            ),
+        )
+    if not has_puml and not has_sources_key:
+        return PluginExecutionResult(
+            plugin_id=OOP_PLUGIN_ID,
+            capability_name=ctx.capability_name,
+            outcome="failed",
+            diagnostics=(
+                "Empty OOP execution specification: "
+                "at least one of 'puml' or 'sources' is required",
+            ),
+        )
+
+    if has_puml:
         uml_res = PlantUmlSvgAdapter().render_svg(raw["puml"])
         artifacts["diagram.svg"] = uml_res.svg_bytes
 
-    if "sources" in raw and isinstance(raw["sources"], dict):
+    if has_sources_key:
         sources_map: dict[str, str] = {str(k): str(v) for k, v in raw["sources"].items()}
         main_cls = str(raw.get("main_class", "Main"))
         jres = compile_and_run_java_in_sandbox(

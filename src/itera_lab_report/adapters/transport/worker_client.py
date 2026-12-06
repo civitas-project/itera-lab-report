@@ -89,17 +89,26 @@ class HttpAuthorityClient:
         domain: str = "workspace",
         content_type: str = "application/octet-stream",
         pin_ttl_seconds: int = 300,
+        scope_ref: str | None = None,
+        purpose: str = "evidence",
+        attempt_id: str | None = None,
     ) -> StageBlobResponse:
-        resp = self._client.post(
-            "/v1/blobs/stage",
-            params={
-                "domain": domain,
-                "content_type": content_type,
-                "pin_ttl_seconds": pin_ttl_seconds,
-            },
-            content=data,
-        )
+        params: dict[str, str | int] = {
+            "domain": domain,
+            "content_type": content_type,
+            "pin_ttl_seconds": pin_ttl_seconds,
+            "purpose": purpose,
+        }
+        if scope_ref is not None:
+            params["scope_ref"] = scope_ref
+        if attempt_id is not None:
+            params["attempt_id"] = attempt_id
+        resp = self._client.post("/v1/blobs/stage", params=params, content=data)
         self._raise_if_unauthorized(resp)
+        if resp.status_code == 403:
+            raise DomainError("UNAUTHORIZED", "Blob staging denied for scope")
+        if resp.status_code == 413:
+            raise DomainError("PAYLOAD_TOO_LARGE", "Blob staging body exceeds cap")
         if resp.status_code >= 400:
             raise DomainError("VALIDATION_ERROR", f"Blob stage failed ({resp.status_code})")
         return StageBlobResponse.model_validate_json(resp.content)
@@ -150,6 +159,8 @@ class HttpAuthorityClient:
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         resp = self._client.get(f"/v1/reports/{report_id}")
         self._raise_if_unauthorized(resp)
+        if resp.status_code == 403:
+            raise DomainError("UNAUTHORIZED", f"Access denied to report {report_id!r}")
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -158,3 +169,57 @@ class HttpAuthorityClient:
             return None
         raw_dict: dict[object, object] = raw
         return {str(k): v for k, v in raw_dict.items()}
+
+    def _get_report_rows(self, report_id: str, suffix: str) -> tuple[dict[str, Any], ...]:
+        resp = self._client.get(f"/v1/reports/{report_id}/{suffix}")
+        self._raise_if_unauthorized(resp)
+        if resp.status_code == 403:
+            raise DomainError("UNAUTHORIZED", f"Access denied to report {report_id!r}")
+        resp.raise_for_status()
+        raw = cast("object", resp.json())
+        if not isinstance(raw, list):
+            return ()
+        rows: list[dict[str, Any]] = []
+        for item in raw:
+            if isinstance(item, dict):
+                item_dict: dict[object, object] = item
+                rows.append({str(k): v for k, v in item_dict.items()})
+        return tuple(rows)
+
+    def get_report_tasks(self, report_id: str) -> tuple[dict[str, Any], ...]:
+        """Fetch projected tasks for one report over the remote transport."""
+        return self._get_report_rows(report_id, "tasks")
+
+    def get_report_gaps(self, report_id: str) -> tuple[dict[str, Any], ...]:
+        """Fetch projected gaps for one report over the remote transport."""
+        return self._get_report_rows(report_id, "gaps")
+
+    def get_report_decisions(self, report_id: str) -> tuple[dict[str, Any], ...]:
+        """Fetch projected decisions for one report over the remote transport."""
+        return self._get_report_rows(report_id, "decisions")
+
+    def get_report_overview(
+        self,
+        report_id: str,
+        *,
+        changes_since_position: int = 0,
+        max_events: int = 25,
+        max_bytes: int = 65536,
+    ) -> dict[str, Any]:
+        """Fetch the bounded report overview over the remote transport."""
+        resp = self._client.get(
+            f"/v1/reports/{report_id}/overview",
+            params={
+                "changes_since_position": changes_since_position,
+                "max_events": max_events,
+                "max_bytes": max_bytes,
+            },
+        )
+        self._raise_if_unauthorized(resp)
+        if resp.status_code == 404:
+            raise DomainError("NOT_FOUND", f"Report {report_id!r} not found")
+        if resp.status_code == 403:
+            raise DomainError("UNAUTHORIZED", "Report overview denied for actor")
+        resp.raise_for_status()
+        data = resp.json()
+        return dict(data) if isinstance(data, dict) else {}

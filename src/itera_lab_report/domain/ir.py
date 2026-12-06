@@ -418,7 +418,7 @@ def _validate_ir_child(
         for run in node.runs:
             _check_text_safety(run.text, context=f"paragraph:{node.node_id}", errors=errors)
         for cid in node.claim_ids:
-            if known_claim_ids and cid not in known_claim_ids:
+            if cid not in known_claim_ids:
                 errors.append(f"Paragraph {node.node_id!r} references unknown claim {cid!r}")
     elif isinstance(node, HeadingNode):
         _check_text_safety(node.title, context=f"heading:{node.node_id}", errors=errors)
@@ -458,7 +458,7 @@ def _validate_ir_child(
         if node.is_empirical_proof:
             if node.evidence_id is None:
                 errors.append(f"Empirical figure {node.node_id!r} must link an evidence_id")
-            elif known_evidences:
+            else:
                 ev = known_evidences.get(node.evidence_id)
                 if ev is None:
                     errors.append(

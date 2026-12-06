@@ -82,3 +82,22 @@ The sequence diagram below traces a command from operator or agent submission th
 3. Only `AuthorityRuntime` and `AuthorityService` open writable SQLite connections (`BEGIN IMMEDIATE`, `FOREIGN KEYS = ON`) or mutate CAS files directly; workers and frontends operate solely through validated envelopes or lease-authorized transfers.
 4. Non-loopback HTTP/MCP binds reject plaintext HTTP without valid `--tls-cert` and `--tls-key` files (`validate_bind_security`), headless sessions reporting `fail.Keyring` refuse silent plaintext credential storage, and Tier-2 plugins reject missing `bwrap` or unsupported OS isolators without falling back to bare `subprocess`.
 5. Compiler exit code `0` never implies report validity: every rendered PDF must pass `PdfSvgDocumentVerifier` (`viewBox`, page-1 cover anchor tolerances, embedded font families, margin overflow checks, and banned placeholder checks), and `DeterministicZipPackager` blocks internal workspace files, databases, and private paths.
+
+
+## 6. Remediation closure topology
+
+- **Gate verdict stream**: durable `GateVerdictRecord` entries live on
+  `gate:{report_id}` streams (separate from the report stream so recording a
+  verdict never advances the verified report revision). `FINALIZE_REPORT`
+  revalidates G3/G4 PASS bindings in the same transaction; the adapter
+  cross-checks `package_sha256` against the staged CAS digest.
+- **Storage generations**: each SQLite file carries `storage_identity`;
+  caches key on identity + watermark. Restore publication is journaled
+  (`cas_store.recover_pending_restore` runs on CAS open): `prepared` rolls
+  back, `committed` rolls forward. Backup snapshot pins carry owner pid and
+  are reconciled by GC after owner death.
+- **Staging binding**: `protected_refs` rows carry `staged_by_actor` /
+  `staged_scope_ref` for transport-staged blobs; consumption by another
+  actor is rejected in the write transaction.
+- **MCP HTTP**: TLS is served by uvicorn over the MCP Starlette app (the
+  locked SDK exposes no TLS kwargs); authentication is single-principal.

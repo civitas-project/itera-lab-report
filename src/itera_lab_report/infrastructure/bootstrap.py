@@ -28,7 +28,6 @@ from itera_lab_report.adapters.transport import (
     HttpAuthorityClient,
     validate_bind_security,
 )
-from itera_lab_report.adapters.transport.server import UvicornAuthorityServer
 from itera_lab_report.application.authority_service import AuthorityService
 from itera_lab_report.domain.values import ActorRole
 from itera_lab_report.infrastructure.clock import SystemClock, UuidIdGenerator
@@ -40,6 +39,7 @@ from itera_lab_report.verification import PdfSvgDocumentVerifier
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from itera_lab_report.adapters.transport.server import UvicornAuthorityServer
     from itera_lab_report.ports.clock import ClockPort, IdGeneratorPort
     from itera_lab_report.ports.pipeline import (
         DocumentVerifierPort,
@@ -104,6 +104,9 @@ def open_local_authority(
     )
     plugins = PluginRegistry()
     register_builtin_plugins(plugins)
+    # Crash recovery for unified erasure: complete any CAS deletion whose
+    # erasure event committed before a crash (idempotent, fail-safe).
+    svc.reconcile_erasure_barriers()
     return LocalAuthorityBundle(
         data_dir=root,
         db_path=db_path,
@@ -146,6 +149,8 @@ def start_authority_http_server(
     tls_keyfile: Path | None = None,
 ) -> UvicornAuthorityServer:
     """Start fail-closed authenticated Authority Uvicorn server."""
+    from itera_lab_report.adapters.transport.server import UvicornAuthorityServer
+
     validate_bind_security(host, tls_certfile=tls_certfile, tls_keyfile=tls_keyfile)
     srv = UvicornAuthorityServer(
         runtime,
@@ -229,7 +234,13 @@ def backup_authority(data_dir: Path, backup_dir: Path) -> BackupManifest:
     )
 
 
-def restore_authority(backup_dir: Path, data_dir: Path) -> RestoreResult:
+def restore_authority(
+    backup_dir: Path,
+    data_dir: Path,
+    *,
+    trusted_erasure_horizon_path: Path | None = None,
+    fresh_target_erasure_ack: bool = False,
+) -> RestoreResult:
     """Verify backup digests and restore state enforcing pre-existing erasure barriers."""
     root = data_dir.resolve()
     return restore_backup_with_erasure_barrier(
@@ -237,4 +248,6 @@ def restore_authority(backup_dir: Path, data_dir: Path) -> RestoreResult:
         target_db_path=root / "authority.sqlite3",
         target_cas_root=root / "cas",
         now_utc=SystemClock().now_utc_iso(),
+        trusted_erasure_horizon_path=trusted_erasure_horizon_path,
+        fresh_target_erasure_ack=fresh_target_erasure_ack,
     )

@@ -192,7 +192,7 @@ Registered MCP tools (`create_itera_lab_report_mcp_server`):
 
 ### 1. Event Store and Projections
 
-`SQLiteEventStore` enables `FOREIGN KEYS = ON` and serializes writes inside `BEGIN IMMEDIATE` transactions. Each command checks `(scope_ref, command_id)` deduplication in `command_dedup`, validates `expected_revisions`, appends events to `events`, updates relational tables (`proj_reports`, `proj_tasks`, `proj_gaps`, `proj_decisions`, `proj_evidences`, `proj_operations`), and advances `projection_watermark`. `UpcasterRegistry` lazily transforms prior minor event schemas during replay without mutating stored rows.
+`SQLiteEventStore` enables `FOREIGN KEYS = ON` and serializes writes inside `BEGIN IMMEDIATE` transactions. Each command checks `(scope_ref, command_id, actor_ref)` deduplication in `command_dedup` (exact-action reauthorization on replay, see Part 6), validates `expected_revisions`, appends events to `events`, updates relational tables (`proj_reports`, `proj_tasks`, `proj_gaps`, `proj_decisions`, `proj_evidences`, `proj_operations`), and advances `projection_watermark`. `UpcasterRegistry` lazily transforms prior minor event schemas during replay without mutating stored rows.
 
 ### 2. Content-Addressed Storage and Erasure Barriers
 
@@ -209,7 +209,7 @@ When Authority records an `OperationIntent`, workers claim a unique `attempt_id`
 - SVG `viewBox` dimensions matching ISO B5 or A4 geometry within `1.5pt` per page.
 - Page-1 cover anchor deviations (`expected_anchors_p1`) within declared tolerances.
 - Raster bitmap readability via `pypdfium2` on the first and last pages.
-- Embedded font families, margin overflow bounds (`pdfplumber`), and forbidden placeholder strings (`[REAL DATA`, `000000000`, `Operator Output`, and dummy headings).
+- Embedded font programs (FontDescriptor `FontFile*` streams) for required families, margin/body bounds on both axes for words, images, and tables, and forbidden placeholder strings (`[REAL DATA`, `000000000`, `Operator Output`, and dummy headings).
 
 `DeterministicZipPackager` normalizes ZIP metadata, verifies SHA-256 PDF parity, and blocks leaked workspace or private paths.
 
@@ -256,3 +256,89 @@ When Authority records an `OperationIntent`, workers claim a unique `attempt_id`
 | `G4` | `G4_DOCUMENT` | `SemanticDocument` checks and `PdfSvgDocumentVerifier` geometry/font/placeholder pass |
 | `G5` | `G5_FINAL_PACKAGE` | Zero open hard gaps, zero pending high-risk decisions, ZIP PDF parity, and privacy exclusion check |
 | `G6` | `G6_RELEASE` | Target platform compatibility and external blocker accounting ([conformance_matrix.md](docs/assurance/conformance_matrix.md), [blockers.md](docs/assurance/blockers.md)) |
+
+---
+
+## Part 6: Remediation Closure Contracts (authoritative behavior)
+
+### 1. Gate verdicts are durable and finalization is evidence-bound
+
+`FINALIZE_REPORT` requires recorded PASS verdicts for **G3** (semantic,
+bound to the report) and **G4** (document, bound to the package digest),
+each with verifier type `deterministic` or `independent_human_review`,
+target revision equal to the current report revision, and
+`artifact_digest == package_sha256` (cross-checked against the staged
+package ref). Verdicts are recorded with `RecordGateVerdict` on the
+`gate:{report_id}` stream by authority verifier roles only; the verifier
+identity is the authenticated actor. Deterministic PASS verdicts require a
+verifier/system grant role, or the in-process authority issuance path
+(`AuthorityService.record_evaluated_gate_verdict`, used by SDK/CLI after
+actually running the evaluator). Neither G3 nor G4 may be recorded by the
+actor that later finalizes the report (separation of duties). `ATTACH_EVIDENCE` honors `verified`
+only for authority roles with a deterministic/independent-review
+`verifier_type` — manual attestation never verifies. Evaluators
+`evaluate_admission_gate` (G0), `evaluate_readiness_gate` (G1),
+`evaluate_acceptance_gate` (G2), and `evaluate_release_gate` (G6) live in
+`itera_lab_report.governance.gates`. G6 applies to release targets, not to
+individual reports; `not_applicable` verdicts are accepted only for G6.
+
+`produce` (CLI) generates a labeled **candidate** (`verified=false`,
+`finalized=false`) and records only its G4 verdict; it never finalizes.
+The SDK `produce_verified_report` stages artifacts, evaluates G3/G4/G5,
+records durable verdicts, and only then publishes outputs.
+
+### 2. Authorization specifics
+
+- Report queries require a scoped `REPORT_READ` grant (transport
+  authentication alone never suffices).
+- Blob staging is purpose-bound: `evidence`→`EVIDENCE_ATTACH`,
+  `artifact`/`spec`→`TASK_EXECUTE` (+ live lease for the staging actor and
+  attempt), `student`→`REPORT_PLAN`, `manifest`/`package`→`REPORT_FINALIZE`.
+  Staged refs are durably bound to actor + scope and cannot be consumed by
+  a different actor.
+- Command dedup is bound to `(scope_ref, command_id, actor_ref)`; a replay
+  reauthorizes the exact original action (scope, operation, risk, role)
+  against current policy. Legacy rows whose actor is unrecoverable (`''`)
+  fail closed.
+- Tier-0 plugin handlers get cooperative cancellation (`ctx.should_cancel()`);
+  a handler that ignores it has its result discarded, its attempt root
+  poisoned against reuse, and counts against a hard cap of abandoned
+  threads. Untrusted code must use tier ≥ 1 sandboxing.
+
+### 3. Storage generations, pins, and erasure horizon
+
+- Every database carries a durable `storage_identity`; in-process state
+  caches key on identity + watermark, so replacing the DB file with another
+  generation invalidates stale state.
+- Restore publication is journaled (`prepared` → `committed`). Opening a
+  CAS store recovers an interrupted publication deterministically
+  (rollback before the commit point, roll-forward after).
+- Backup snapshot pins carry owner pid + creation time; GC recovers pins
+  from dead backup processes while never expiring pins of live processes.
+- **Fresh-target restores** require a trusted erasure horizon file
+  (`--erasure-horizon`, JSON with `erased_ref_ids` and `horizon_position`
+  ≥ backup snapshot position) or explicit
+  `--fresh-target-erasure-ack`. Without either, restore fails closed:
+  post-backup erasures cannot be proven absent from the backup alone.
+
+### 4. MCP HTTP
+
+Non-loopback MCP HTTP requires real TLS (uvicorn TLS listener on the MCP
+Starlette app) and bearer auth. Authentication is **single-principal**:
+all tokens must bind to the server client's actor; multi-principal token
+sets are refused at startup. Rotate the token to revoke access.
+
+### 5. Legacy data policy
+
+Historical events are never rewritten. Current acceptance is stricter:
+attempts without a bound actor cannot submit/heartbeat, VERIFIED tasks
+without bound artifact/verified evidence cannot finalize, spec-bearing
+operations without plugin pins cannot be claimed (reissue required), and
+evidence attached without deterministic/independent-review type is
+unverified. "Reverification required" finalization errors name the task.
+
+### 6. Qualified platform
+
+Behavior above is qualified on Linux x86_64 with Python 3.14, bubblewrap,
+and Typst available. Other platforms fail closed in sandbox/admission
+checks rather than silently degrading.

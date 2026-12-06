@@ -449,7 +449,17 @@ def test_cas_blob_before_reference_gc_pin_corruption_and_erasure(tmp_path: Path)
             CommandKind.SUBMIT_ATTEMPT_OUTCOME,
             "op_s",
             {"operation:op1": 2},
-            {"attempt_id": "att1", "fence_token": 1, "outcome": "verified"},
+            {
+                "attempt_id": "att1",
+                "fence_token": 1,
+                "outcome": "verified",
+                "artifact_refs": [
+                    {
+                        "ref_id": staged_ev.protected_ref.ref_id,
+                        "domain": ProtectionDomain.SENSITIVE.value,
+                    }
+                ],
+            },
         ),
         (
             CommandKind.TRANSITION_REPORT,
@@ -483,6 +493,57 @@ def test_cas_blob_before_reference_gc_pin_corruption_and_erasure(tmp_path: Path)
         )
         assert res.status == ResultStatus.ACCEPTED, res
 
+    _vg = svc.submit_command(
+        CommandRequest(
+            command_id="issue_verifier_m1",
+            correlation_id="c",
+            scope_ref="ws/ws1/sem/sem1/course/c1/report/r1",
+            command_kind=CommandKind.ISSUE_GRANT,
+            payload={
+                "workspace_id": "ws1",
+                "scope_ref": "ws/ws1/sem/sem1/course/c1/report/r1",
+                "grant_id": "grant_verifier_m1",
+                "target_actor_ref": "verifier_1",
+                "role": "verifier_actor",
+                "ops": ["gate_verdict_record"],
+                "max_risk": "critical",
+                "expires_at_utc": "2027-12-02T00:00:00+00:00",
+            },
+        ),
+        authenticated_actor_ref="human_1",
+    )
+    assert _vg.status == ResultStatus.ACCEPTED, _vg
+    # Durable G3/G4 verdicts bound to current revision + package digest (closure C1).
+    _rev_now = int(svc.get_report("r1")["revision"])  # type: ignore[index, arg-type]
+    for _vid, _gate, _target in (
+        ("v_g3_m1", "G3", "r1"),
+        ("v_g4_m1", "G4", "doc_r1"),
+    ):
+        _gate_rev = svc.replay_canonical_state().stream_revisions.get("gate:r1", 0)
+        _vr = svc.submit_command(
+            CommandRequest(
+                command_id=f"verdict_{_vid}",
+                correlation_id="c",
+                scope_ref="ws/ws1/sem/sem1/course/c1/report/r1",
+                expected_revisions={"gate:r1": _gate_rev},
+                command_kind=CommandKind.RECORD_GATE_VERDICT,
+                payload={
+                    "verdict_id": _vid,
+                    "report_id": "r1",
+                    "gate": _gate,
+                    "target_id": _target,
+                    "target_revision": _rev_now,
+                    "method": "closure-test",
+                    "verifier_type": "deterministic",
+                    "artifact_digest": staged_pub.sha256_hex,
+                    "result": "pass",
+                    "diagnostics": [],
+                },
+            ),
+            authenticated_actor_ref="verifier_1",
+        )
+        assert _vr.status == ResultStatus.ACCEPTED, _vr
+
     corrupted_fin = svc.submit_command(
         CommandRequest(
             command_id="fin_corrupt",
@@ -501,6 +562,7 @@ def test_cas_blob_before_reference_gc_pin_corruption_and_erasure(tmp_path: Path)
                     "ref_id": staged_pub.protected_ref.ref_id,
                     "domain": ProtectionDomain.PUBLIC.value,
                 },
+                "package_sha256": staged_pub.sha256_hex,
             },
         ),
         authenticated_actor_ref="human_1",
@@ -532,6 +594,7 @@ def test_cas_blob_before_reference_gc_pin_corruption_and_erasure(tmp_path: Path)
                     "ref_id": staged_pub.protected_ref.ref_id,
                     "domain": ProtectionDomain.PUBLIC.value,
                 },
+                "package_sha256": staged_pub.sha256_hex,
             },
         ),
         authenticated_actor_ref="human_1",

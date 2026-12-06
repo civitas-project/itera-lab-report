@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-import shutil
-import subprocess
 from typing import TYPE_CHECKING
 
 import defusedxml.ElementTree as Det
@@ -73,6 +71,78 @@ def _extract_svg_viewbox_and_elements(
     return vb, elements
 
 
+def literal_font_name(raw: object) -> str:
+    """Normalize a pdfminer literal name like /'IVIVKC+LiberationSerif'."""
+    text = str(raw).strip()
+    if text.startswith("/"):
+        text = text[1:]
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1]
+    return text
+
+
+def norm_font_name(name: str) -> str:
+    base = literal_font_name(name).rsplit("+", 1)[-1]
+    return re.sub(r"[^a-z0-9]", "", base.lower())
+
+
+def descriptor_has_embedded_program(descriptor: object) -> bool:
+    """True when a font descriptor carries an embedded program stream."""
+    if not isinstance(descriptor, dict):
+        return False
+    return any(key in descriptor for key in ("FontFile", "FontFile2", "FontFile3"))
+
+
+def embedded_font_names(pdf_path: Path) -> set[str]:
+    """Normalized names of fonts with embedded programs (B27).
+
+    Walks PDF font dictionaries (including Type0 descendants): a font counts
+    only when its FontDescriptor references a FontFile/FontFile2/FontFile3
+    stream. Type3 fonts define glyphs in-content and count as embedded.
+    A merely *named* font without a program is never reported.
+    """
+    from pdfminer.pdfpage import PDFPage
+
+    embedded: set[str] = set()
+
+    def _resolve(obj: object) -> object:
+        resolve = getattr(obj, "resolve", None)
+        return resolve() if callable(resolve) else obj
+
+    def _check(font: object) -> None:
+        if not isinstance(font, dict):
+            return
+        descendants = font.get("DescendantFonts")
+        candidates = list(descendants) if isinstance(descendants, (list, tuple)) else [font]
+        for cand_ref in candidates:
+            cand = _resolve(cand_ref)
+            if not isinstance(cand, dict):
+                continue
+            if str(cand.get("Subtype", "")).endswith("Type3"):
+                # Type3 glyphs are in-content programs: require CharProcs.
+                charprocs = cand.get("CharProcs")
+                name = literal_font_name(cand.get("BaseFont", ""))
+                if name and isinstance(charprocs, dict) and charprocs:
+                    embedded.add(norm_font_name(name))
+                continue
+            descriptor = _resolve(cand.get("FontDescriptor"))
+            if descriptor_has_embedded_program(descriptor):
+                name = literal_font_name(cand.get("BaseFont", ""))
+                if name:
+                    embedded.add(norm_font_name(name))
+
+    with open(pdf_path, "rb") as handle:
+        for page in PDFPage.get_pages(handle):
+            resources = _resolve(page.resources)
+            if not isinstance(resources, dict):
+                continue
+            fonts = _resolve(resources.get("Font"))
+            if isinstance(fonts, dict):
+                for font_ref in fonts.values():
+                    _check(_resolve(font_ref))
+    return embedded
+
+
 class PdfSvgDocumentVerifier:
     """Verifies compiled PDF and SVG artifacts independently of Typst exit status."""
 
@@ -121,6 +191,13 @@ class PdfSvgDocumentVerifier:
                     f"{template.paper_format} ({expected_w_pt:.1f}x{expected_h_pt:.1f}pt)"
                 )
 
+        if expected_anchors_p1 and not p1_elements:
+            for anchor_name in expected_anchors_p1:
+                errors.append(
+                    f"Anchor {anchor_name!r} could not be verified: "
+                    "no geometry elements on SVG page 1"
+                )
+
         if expected_anchors_p1 and p1_elements:
             for anchor_name, (ax, ay, tol) in expected_anchors_p1.items():
                 best = min(
@@ -147,10 +224,41 @@ class PdfSvgDocumentVerifier:
         finally:
             pdf_doc.close()
 
+        used_font_names: set[str] = set()
         with pdfplumber.open(str(artifact.pdf_path)) as pdoc:
             page_count = len(pdoc.pages)
+            if artifact.svg_pages and len(artifact.svg_pages) != page_count:
+                errors.append(
+                    f"PDF/SVG page count mismatch: PDF has {page_count} pages, "
+                    f"SVG has {len(artifact.svg_pages)} pages"
+                )
             for idx, page in enumerate(pdoc.pages):
+                for ch in page.chars:
+                    fname = str(ch.get("fontname", ""))
+                    if fname:
+                        used_font_names.add(fname)
                 pnum = idx + 1
+                if (
+                    abs(float(page.width) - expected_w_pt) > 2.0
+                    or abs(float(page.height) - expected_h_pt) > 2.0
+                ):
+                    errors.append(
+                        f"Page {pnum} PDF size "
+                        f"({float(page.width):.1f}x{float(page.height):.1f}pt) "
+                        f"deviates from {template.paper_format} "
+                        f"({expected_w_pt:.1f}x{expected_h_pt:.1f}pt)"
+                    )
+                # Trim bounds on every page incl. cover/pre-body pages (IMP-10).
+                for word in page.extract_words() or []:
+                    if (
+                        float(word["x0"]) < -2.0
+                        or float(word["x1"]) > float(page.width) + 2.0
+                        or float(word.get("bottom", 0.0)) > float(page.height) + 2.0
+                    ):
+                        overflow_violations.append(
+                            f"Page {pnum} word {word['text']!r} lies outside page trim"
+                        )
+                        break
                 text = page.extract_text() or ""
                 for pat in _PLACEHOLDER_CHECKS:
                     if pat.search(text):
@@ -163,13 +271,15 @@ class PdfSvgDocumentVerifier:
                     pw = float(page.width)
                     left_bound = max(0.0, template.margin_left_pt - 2.0)
                     right_bound = pw - max(0.0, template.margin_right_pt - 2.0)
+                    body_top = template.margin_top_pt - 2.0
+                    body_bottom = float(page.height) - template.margin_bottom_pt + 2.0
                     for word in page.extract_words() or []:
                         wx0 = float(word["x0"])
                         wx1 = float(word["x1"])
                         wtop = float(word["top"])
-                        # Ignore running header/footer regions outside body top/bottom
-                        body_top = template.margin_top_pt - 2.0
-                        body_bottom = float(page.height) - template.margin_bottom_pt + 2.0
+                        wbottom = float(word.get("bottom", wtop))
+                        # Running headers/footers live in the outer margins;
+                        # body content must stay inside both axes (B28).
                         if body_top <= wtop <= body_bottom and (
                             wx0 < left_bound or wx1 > right_bound
                         ):
@@ -178,20 +288,58 @@ class PdfSvgDocumentVerifier:
                                 f"[{left_bound:.1f}, {right_bound:.1f}] "
                                 f"(x0={wx0:.1f}, x1={wx1:.1f})"
                             )
+                        if body_top <= wtop <= body_bottom and wbottom > body_bottom:
+                            overflow_violations.append(
+                                f"Page {pnum} word {word['text']!r} overflows body bottom "
+                                f"(bottom={wbottom:.1f}pt > {body_bottom:.1f}pt)"
+                            )
+                    for img in page.images:
+                        ix0 = float(img["x0"])
+                        ix1 = float(img["x1"])
+                        itop = float(img.get("top", 0.0))
+                        ibottom = float(img.get("bottom", itop))
+                        if ix0 < left_bound or ix1 > right_bound:
+                            overflow_violations.append(
+                                f"Page {pnum} image overflows margin "
+                                f"[{left_bound:.1f}, {right_bound:.1f}] "
+                                f"(x0={ix0:.1f}, x1={ix1:.1f})"
+                            )
+                        if body_top <= itop <= body_bottom and ibottom > body_bottom:
+                            overflow_violations.append(
+                                f"Page {pnum} image overflows body bottom "
+                                f"(bottom={ibottom:.1f}pt > {body_bottom:.1f}pt)"
+                            )
+                    try:
+                        tables = page.find_tables()
+                    except ValueError, TypeError:
+                        tables = []
+                    for table in tables or []:
+                        tx0, ttop, tx1, tbottom = (float(v) for v in table.bbox)
+                        if tx0 < left_bound or tx1 > right_bound:
+                            overflow_violations.append(
+                                f"Page {pnum} table overflows margin "
+                                f"[{left_bound:.1f}, {right_bound:.1f}] "
+                                f"(x0={tx0:.1f}, x1={tx1:.1f})"
+                            )
+                        if body_top <= ttop <= body_bottom and tbottom > body_bottom:
+                            overflow_violations.append(
+                                f"Page {pnum} table overflows body bottom "
+                                f"(bottom={tbottom:.1f}pt > {body_bottom:.1f}pt)"
+                            )
 
         if required_font_families:
-            typst_exe = shutil.which("typst")
-            if typst_exe is not None:
-                cmd = [typst_exe, "fonts"]
-                for fdir in artifact.font_paths_used:
-                    cmd.extend(["--font-path", str(fdir)])
-                res = subprocess.run(  # noqa: S603
-                    cmd, capture_output=True, text=True, timeout=10.0, check=False
-                )
-                listed = res.stdout.lower()
-                for fam in required_font_families:
-                    if fam.lower() not in listed:
-                        missing_fonts.append(fam)
+            # B27: a required family counts only when the PDF embeds its
+            # program (FontDescriptor FontFile*), never by installed-font
+            # listing or character fontname alone.
+            try:
+                embedded_norm = embedded_font_names(artifact.pdf_path)
+            except (OSError, ValueError) as exc:  # fail closed: cannot prove embedding
+                errors.append(f"Font embedding inspection failed: {exc}")
+                embedded_norm = set()
+            used_norm = {norm_font_name(f) for f in used_font_names}
+            for fam in required_font_families:
+                if norm_font_name(fam) not in embedded_norm or norm_font_name(fam) not in used_norm:
+                    missing_fonts.append(fam)
 
         passed = not (errors or overflow_violations or placeholder_violations or missing_fonts)
         return DocumentVerificationReport(

@@ -389,6 +389,7 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
                     "domain": ProtectionDomain.WORKSPACE.value,
                 },
                 "verified": True,
+                "verifier_type": "independent_human_review",
             },
         ),
         authenticated_actor_ref="human_1",
@@ -619,6 +620,8 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         output_svg_dir=svg_dir,
         staged_assets={f"assets/{staged_fig.protected_ref.ref_id}.png": fig_png},
         student_display_fields={"name": "Test Student Fixture", "nim": "999999075"},
+        known_evidences=store.replay_state().evidences,
+        known_claim_ids=frozenset({"cl_1"}),
     )
     assert artifact.pdf_path.is_file()
     assert len(artifact.svg_pages) >= 3
@@ -642,6 +645,7 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         render_report=ver_report,
         state=store.replay_state(),
         verifier_identity="verifier_doc",
+        known_claim_ids=frozenset({"cl_1"}),
     )
     assert g4_verdict.result == GateVerdictStatus.PASS
 
@@ -724,7 +728,17 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
             "op_s",
             CommandKind.SUBMIT_ATTEMPT_OUTCOME,
             {"operation:op1": 2},
-            {"attempt_id": "att1", "fence_token": 1, "outcome": "verified"},
+            {
+                "attempt_id": "att1",
+                "fence_token": 1,
+                "outcome": "verified",
+                "artifact_refs": [
+                    {
+                        "ref_id": staged_fig.protected_ref.ref_id,
+                        "domain": ProtectionDomain.WORKSPACE.value,
+                    }
+                ],
+            },
         ),
         (
             "tr_1",
@@ -760,13 +774,26 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
             == ResultStatus.ACCEPTED
         )
 
+    # G5 requires verdicts bound to the current report revision: re-evaluate G3
+    # against the post-transition state instead of reusing the stale verdict.
+    g3_final = evaluate_semantic_gate(
+        state=store.replay_state(),
+        report_id="rep1",
+        claims=(good_claim,),
+        fragments=frag_map,
+        derivations={"v_test": deriv},
+        verifier_identity="human_verifier",
+    )
+    assert g3_final.result == GateVerdictStatus.PASS, g3_final.diagnostics
     g5 = evaluate_final_package_gate(
         state=store.replay_state(),
         report_id="rep1",
-        g3_verdict=g3_good,
+        g3_verdict=g3_final,
         g4_verdict=g4_verdict,
         pkg_result=pkg_res,
         verifier_identity="verifier_final",
+        expected_document_id=doc.document_id,
+        expected_document_revision=doc.revision,
     )
     assert g5.result == GateVerdictStatus.PASS, g5.diagnostics
 
@@ -780,6 +807,56 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         domain=ProtectionDomain.PUBLIC,
         content_type="application/zip",
     )
+    _vg = svc.submit_command(
+        CommandRequest(
+            command_id="issue_verifier_e2e",
+            correlation_id="corr_e2e",
+            scope_ref="ws/ws1/sem/sem1/course/crs1/report/rep1",
+            command_kind=CommandKind.ISSUE_GRANT,
+            payload={
+                "workspace_id": "ws1",
+                "scope_ref": "ws/ws1/sem/sem1/course/crs1/report/rep1",
+                "grant_id": "grant_verifier_e2e",
+                "target_actor_ref": "verifier_1",
+                "role": "verifier_actor",
+                "ops": ["gate_verdict_record"],
+                "max_risk": "critical",
+                "expires_at_utc": "2027-12-02T00:00:00+00:00",
+            },
+        ),
+        authenticated_actor_ref="human_1",
+    )
+    assert _vg.status == ResultStatus.ACCEPTED, _vg
+    # Durable G3/G4 verdicts bound to current revision + package digest (closure C1).
+    _rev_now = int(svc.get_report("rep1")["revision"])  # type: ignore[index, arg-type]
+    for _vid, _gate, _target in (
+        ("v_g3_e2e", "G3", "rep1"),
+        ("v_g4_e2e", "G4", doc.document_id),
+    ):
+        _gate_rev = svc.replay_canonical_state().stream_revisions.get("gate:rep1", 0)
+        _vr = svc.submit_command(
+            CommandRequest(
+                command_id=f"verdict_{_vid}",
+                correlation_id="corr_e2e",
+                scope_ref="ws/ws1/sem/sem1/course/crs1/report/rep1",
+                expected_revisions={"gate:rep1": _gate_rev},
+                command_kind=CommandKind.RECORD_GATE_VERDICT,
+                payload={
+                    "verdict_id": _vid,
+                    "report_id": "rep1",
+                    "gate": _gate,
+                    "target_id": _target,
+                    "target_revision": _rev_now,
+                    "method": "closure-test",
+                    "verifier_type": "deterministic",
+                    "artifact_digest": staged_pkg.sha256_hex,
+                    "result": "pass",
+                    "diagnostics": [],
+                },
+            ),
+            authenticated_actor_ref="verifier_1",
+        )
+        assert _vr.status == ResultStatus.ACCEPTED, _vr
     fin_res = svc.submit_command(
         CommandRequest(
             command_id="fin_e2e",
@@ -798,6 +875,7 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
                     "ref_id": staged_pkg.protected_ref.ref_id,
                     "domain": ProtectionDomain.PUBLIC.value,
                 },
+                "package_sha256": staged_pkg.sha256_hex,
             },
         ),
         authenticated_actor_ref="human_1",
@@ -814,6 +892,8 @@ def test_end_to_end_source_to_verified_pdf_zip_and_negative_gates(tmp_path: Path
         output_svg_dir=tmp_path / "svg_rebuild",
         staged_assets={f"assets/{staged_fig.protected_ref.ref_id}.png": fig_png},
         student_display_fields={"name": "Test Student Fixture", "nim": "999999075"},
+        known_evidences=store.replay_state().evidences,
+        known_claim_ids=frozenset({"cl_1"}),
     )
     assert rebuilt.pdf_path.is_file()
     assert len(rebuilt.svg_pages) == len(artifact.svg_pages)

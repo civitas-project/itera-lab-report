@@ -86,6 +86,10 @@ class ClaimLeaseResponse(StrictModel):
     expected_operation_revision: int = Field(ge=1)
     spec_ref: dict[str, str] | None = None
     committed_revisions: dict[str, int] = Field(default_factory=dict)
+    spec_sha256: str = ""
+    plugin_id: str = ""
+    plugin_hash: str = ""
+    scope_ref: str = ""
 
 
 class LeaseHeartbeatRequest(StrictModel):
@@ -105,6 +109,7 @@ class LeaseHeartbeatResponse(StrictModel):
     active: bool
     lease_expires_at_utc: str | None = None
     reason: str = ""
+    operation_revision: int | None = None
 
 
 class SubmitAttemptOutcomeRequest(StrictModel):
@@ -120,10 +125,18 @@ class SubmitAttemptOutcomeRequest(StrictModel):
     outcome: Literal["verified", "candidate", "failed", "unknown"]
     diagnostics: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
+    artifact_refs: tuple[dict[str, str], ...] = ()
+    plugin_id: str = ""
+    plugin_hash: str = ""
 
     @field_validator("diagnostics", mode="before")
     @classmethod
     def _coerce_diagnostics(cls, value: object) -> object:
+        return _coerce_json_tuple(value)
+
+    @field_validator("artifact_refs", mode="before")
+    @classmethod
+    def _coerce_artifact_refs(cls, value: object) -> object:
         return _coerce_json_tuple(value)
 
 

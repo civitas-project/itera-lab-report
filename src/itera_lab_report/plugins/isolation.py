@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -33,7 +34,15 @@ def validate_sandbox_prereqs(*, allow_network: bool = False) -> tuple[str, str |
             "TOOL_MISSING",
             "Required sandbox binary 'bwrap' (bubblewrap) was not found; fail-closed",
         )
-    return bwrap_exe, shutil.which("prlimit")
+    prlimit_exe = shutil.which("prlimit")
+    if prlimit_exe is None:
+        # Resource limits are part of the sandbox contract: running without
+        # prlimit would silently drop CPU/file-size/memory enforcement.
+        raise DomainError(
+            "TOOL_MISSING",
+            "Required sandbox binary 'prlimit' was not found; fail-closed",
+        )
+    return bwrap_exe, prlimit_exe
 
 
 class BubblewrapSandboxRunner:
@@ -53,8 +62,25 @@ class BubblewrapSandboxRunner:
                     "POLICY_BLOCKER",
                     f"Bubblewrap requires Linux (got {sys.platform})",
                 )
+            if spec.limits.allow_network:
+                raise DomainError(
+                    "SECURITY_ERROR",
+                    "Networked sandbox execution is blocked unless explicitly audited",
+                )
+            explicit_path = Path(self._explicit_bwrap)
+            if not explicit_path.is_file():
+                raise DomainError(
+                    "TOOL_MISSING",
+                    f"Explicit bubblewrap binary not found: {explicit_path}",
+                )
             bwrap_exe = self._explicit_bwrap
-            prlimit_exe = self._explicit_prlimit
+            # IMP-13: explicit-bwrap path must not silently drop prlimit.
+            prlimit_exe = self._explicit_prlimit or shutil.which("prlimit")
+            if prlimit_exe is None or not Path(prlimit_exe).is_file():
+                raise DomainError(
+                    "TOOL_MISSING",
+                    "Required sandbox binary 'prlimit' was not found; fail-closed",
+                )
         else:
             bwrap_exe, prlimit_exe = validate_sandbox_prereqs(
                 allow_network=spec.limits.allow_network
@@ -71,44 +97,88 @@ class BubblewrapSandboxRunner:
             limits=spec.limits,
         )
         max_bytes = spec.limits.max_output_bytes
+        return self._run_bounded(argv, spec.stdin_bytes, max_bytes, spec.limits.max_wall_seconds)
+
+    def _run_bounded(
+        self, argv: list[str], stdin_bytes: bytes, max_bytes: int, timeout: float
+    ) -> SandboxExecutionResult:
+        """Run with streaming capped readers: host memory stays bounded by
+        ``max_bytes`` per stream no matter how much the payload emits; the
+        remainder is drained and discarded, flagged via ``truncated``."""
+        proc = subprocess.Popen(  # noqa: S603
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+        )
+        buffers: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+        truncated_flags: dict[str, bool] = {"stdout": False, "stderr": False}
+
+        def _drain(stream: object, key: str) -> None:
+            raw = stream  # type: ignore[assignment]
+            try:
+                while True:
+                    chunk = raw.read(65536)  # type: ignore[attr-defined]
+                    if not chunk:
+                        return
+                    buf = buffers[key]
+                    remaining = max_bytes - len(buf)
+                    if remaining > 0:
+                        buf.extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        truncated_flags[key] = True
+            except OSError, ValueError:
+                return
+
+        threads = [
+            threading.Thread(target=_drain, args=(proc.stdout, "stdout"), daemon=True),
+            threading.Thread(target=_drain, args=(proc.stderr, "stderr"), daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+
+        def _feed_stdin() -> None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(stdin_bytes)
+                    proc.stdin.close()
+            except OSError, ValueError:
+                pass
+
+        feed_thread = threading.Thread(target=_feed_stdin, daemon=True)
+        feed_thread.start()
+        timed_out = False
         try:
-            proc = subprocess.run(  # noqa: S603
-                argv,
-                input=spec.stdin_bytes,
-                capture_output=True,
-                timeout=spec.limits.max_wall_seconds,
-                check=False,
-                shell=False,
-            )
-            stdout, t_out = _bound_output(proc.stdout, max_bytes)
-            stderr, t_err = _bound_output(proc.stderr, max_bytes)
-            return SandboxExecutionResult(
-                returncode=proc.returncode,
-                stdout=stdout,
-                stderr=stderr,
-                timed_out=False,
-                truncated=t_out or t_err,
-                sandbox_kind="bubblewrap",
-            )
-        except subprocess.TimeoutExpired as exc:
-            raw_out = exc.stdout if isinstance(exc.stdout, bytes) else b""
-            raw_err = exc.stderr if isinstance(exc.stderr, bytes) else b""
-            stdout, t_out = _bound_output(raw_out, max_bytes)
-            stderr, t_err = _bound_output(raw_err, max_bytes)
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+        feed_thread.join(timeout=2.0)
+        for thread in threads:
+            thread.join(timeout=2.0)
+        stdout = bytes(buffers["stdout"])
+        stderr = bytes(buffers["stderr"])
+        truncated = truncated_flags["stdout"] or truncated_flags["stderr"]
+        if timed_out:
+            stderr += b"\nSandbox timeout exceeded"
             return SandboxExecutionResult(
                 returncode=124,
                 stdout=stdout,
-                stderr=stderr + b"\nSandbox timeout exceeded",
+                stderr=stderr,
                 timed_out=True,
-                truncated=t_out or t_err,
+                truncated=truncated,
                 sandbox_kind="bubblewrap",
             )
-
-
-def _bound_output(data: bytes, limit: int) -> tuple[bytes, bool]:
-    if len(data) <= limit:
-        return data, False
-    return data[:limit], True
+        return SandboxExecutionResult(
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=False,
+            truncated=truncated,
+            sandbox_kind="bubblewrap",
+        )
 
 
 def _build_bwrap_argv(

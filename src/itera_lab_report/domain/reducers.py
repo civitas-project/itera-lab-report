@@ -27,6 +27,7 @@ from itera_lab_report.domain.state import (
     CanonicalState,
     DecisionRecord,
     EvidenceRecord,
+    GateVerdictRecord,
     OperationIntent,
     ReleaseRecord,
 )
@@ -435,6 +436,9 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
                 spec_ref=spec_ref,
                 input_fingerprint=_as_str(p, "input_fingerprint"),
                 idempotent=_as_bool(p, "idempotent"),
+                spec_sha256=_as_opt_str(p, "spec_sha256") or "",
+                plugin_id=_as_opt_str(p, "plugin_id") or "",
+                plugin_hash=_as_opt_str(p, "plugin_hash") or "",
             )
             return replace(
                 state,
@@ -458,6 +462,10 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
                 fence_token=fence,
                 input_fingerprint=_as_str(p, "input_fingerprint"),
                 state=AttemptState.LEASED,
+                actor_ref=_as_opt_str(p, "actor_ref") or "",
+                worker_id=_as_opt_str(p, "worker_id") or "",
+                lease_expires_at_utc=_as_opt_str(p, "lease_expires_at_utc") or "",
+                spec_sha256=_as_opt_str(p, "spec_sha256") or "",
             )
             tasks = dict(state.tasks)
             node = tasks[tid]
@@ -476,6 +484,21 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
                 last_commit_position=commit_pos,
             )
 
+        case EventKind.ATTEMPT_HEARTBEAT:
+            aid = _as_str(p, "attempt_id")
+            attempts = dict(state.attempts)
+            if aid in attempts:
+                attempts[aid] = replace(
+                    attempts[aid],
+                    lease_expires_at_utc=_as_str(p, "lease_expires_at_utc"),
+                )
+            return replace(
+                state,
+                stream_revisions=MappingProxyType(revs),
+                attempts=MappingProxyType(attempts),
+                last_commit_position=commit_pos,
+            )
+
         case EventKind.ATTEMPT_OUTCOME_RECORDED:
             aid = _as_str(p, "attempt_id")
             oid = _as_str(p, "operation_id")
@@ -483,7 +506,13 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
             att_state = AttemptState(_as_str(p, "attempt_state"))
             task_state = TaskState(_as_str(p, "task_state"))
             attempts = dict(state.attempts)
-            attempts[aid] = replace(attempts[aid], state=att_state)
+            attempts[aid] = replace(
+                attempts[aid],
+                state=att_state,
+                artifact_ref_ids=_as_str_tuple(p, "artifact_ref_ids")
+                if isinstance(p.get("artifact_ref_ids"), tuple)
+                else attempts[aid].artifact_ref_ids,
+            )
             tasks = dict(state.tasks)
             node = tasks[tid]
             active_id = None if task_state in (TaskState.VERIFIED, TaskState.FAILED) else aid
@@ -512,7 +541,13 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
             att_state = AttemptState(_as_str(p, "attempt_state"))
             task_state = TaskState(_as_str(p, "task_state"))
             attempts = dict(state.attempts)
-            attempts[aid] = replace(attempts[aid], state=att_state)
+            attempts[aid] = replace(
+                attempts[aid],
+                state=att_state,
+                artifact_ref_ids=_as_str_tuple(p, "artifact_ref_ids")
+                if isinstance(p.get("artifact_ref_ids"), tuple)
+                else attempts[aid].artifact_ref_ids,
+            )
             tasks = dict(state.tasks)
             node = tasks[tid]
             tasks[tid] = replace(
@@ -545,6 +580,7 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
                 protected_ref=_as_protected_ref(p, "protected_ref"),
                 verified=_as_bool(p, "verified"),
                 lineage_parent_id=_as_opt_str(p, "lineage_parent_id"),
+                verifier_type=_as_opt_str(p, "verifier_type") or "manual_attestation",
             )
             return replace(
                 state,
@@ -597,6 +633,31 @@ def _apply_event_inner(state: CanonicalState, event: EventEnvelope) -> Canonical
                 stream_revisions=MappingProxyType(revs),
                 reports=MappingProxyType(reports),
                 releases=MappingProxyType(releases),
+                last_commit_position=commit_pos,
+            )
+
+        case EventKind.GATE_VERDICT_RECORDED:
+            vid = _as_str(p, "verdict_id")
+            verdicts = dict(state.gate_verdicts)
+            verdicts[vid] = GateVerdictRecord(
+                verdict_id=vid,
+                report_id=_as_str(p, "report_id"),
+                gate=_as_str(p, "gate"),
+                target_id=_as_str(p, "target_id"),
+                target_revision=_as_int(p, "target_revision"),
+                method=_as_str(p, "method"),
+                verifier_identity=_as_str(p, "verifier_identity"),
+                verifier_type=_as_str(p, "verifier_type"),
+                artifact_digest=_as_opt_str(p, "artifact_digest") or "",
+                result=_as_str(p, "result"),
+                diagnostics=_as_str_tuple(p, "diagnostics")
+                if isinstance(p.get("diagnostics"), tuple)
+                else (),
+            )
+            return replace(
+                state,
+                stream_revisions=MappingProxyType(revs),
+                gate_verdicts=MappingProxyType(verdicts),
                 last_commit_position=commit_pos,
             )
 

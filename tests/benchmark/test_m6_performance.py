@@ -325,7 +325,9 @@ def test_bench_parallel_isolated_plugins_and_offline_rebuild(
                 granted_capabilities=frozenset({"verify_vlsm"}),
                 input_bytes={
                     "spec.json": (
-                        b'{"parent_cidr":"192.0.2.0/24","has_manual_simulator_evidence":true,'
+                        b'{"parent_cidr":"192.0.2.0/24",'
+                        b'"simulator_evidence":{"tool":"packet-tracer","config_digest":"c0ffee",'
+                        b'"screenshot_ref":"pref_bench"},'
                         b'"allocations":[{"name":"A","cidr":"192.0.2.0/25","expected_hosts":100}]}'
                     )
                 },
@@ -372,6 +374,12 @@ def test_bench_worker_resume_reconcile(benchmark: Any, tmp_path: Path) -> None:
         cas = CasProtectedStore(tmp_path / f"cas_{i}", db_path)
         store = SQLiteEventStore(db_path, cas_store=cas)
         svc = AuthorityService(store, cas, ManualClock(), UuidIdGenerator())
+        bench_artifact = cas.stage_bytes(
+            b"bench-reconcile-artifact",
+            domain=ProtectionDomain.WORKSPACE,
+            content_type="text/plain",
+            now_utc="2026-06-01T12:00:00+00:00",
+        )
         for cid, kind, revs, payload in [
             (
                 "cw",
@@ -454,7 +462,16 @@ def test_bench_worker_resume_reconcile(benchmark: Any, tmp_path: Path) -> None:
                 "crec",
                 CommandKind.RECONCILE_ATTEMPT,
                 {"operation:op1": 3},
-                {"attempt_id": "att1", "resolution": "verified"},
+                {
+                    "attempt_id": "att1",
+                    "resolution": "verified",
+                    "artifact_refs": [
+                        {
+                            "ref_id": bench_artifact.protected_ref.ref_id,
+                            "domain": ProtectionDomain.WORKSPACE.value,
+                        }
+                    ],
+                },
             ),
         ]:
             res = svc.submit_command(

@@ -155,7 +155,9 @@ def test_cli_workflow_json_stdout_exit_codes_and_composite_produce(tmp_path: Pat
     )
     assert prod_res.exit_code == 0, prod_res.stdout
     prod_json = json.loads(prod_res.stdout)
-    assert prod_json["verified"] is True
+    assert prod_json["verified"] is False  # candidate: G4 recorded, not finalized (closure C1)
+    assert prod_json["candidate"] is True
+    assert prod_json["finalized"] is False
     assert prod_json["page_count"] >= 1
     assert (out_dir / "rep1.pdf").is_file()
     assert (out_dir / "rep1.zip").is_file()
@@ -209,6 +211,7 @@ async def test_sdk_mcp_parity_adaptive_projections_and_policy_gates(tmp_path: Pa
             ops=[
                 CapabilityOperation.REPORT_PLAN.value,
                 CapabilityOperation.TASK_MUTATE.value,
+                CapabilityOperation.REPORT_READ.value,
             ],
             max_risk=RiskTier.HIGH,
         ).status
@@ -319,16 +322,18 @@ async def test_sdk_mcp_parity_adaptive_projections_and_policy_gates(tmp_path: Pa
     assert isinstance(dec_meta, dict)
     assert dec_meta["status"] == "accepted"
 
-    # Adaptive overview respects budget truncation + delta filtering
+    # Adaptive overview is report-scoped with an explicit continuation cursor:
+    # r_ok has exactly two events (created + decision), both within budget.
     ov_res = await mcp_srv.call_tool(
         "itera_lab_report_get_report_overview",
         {"report_id": "r_ok", "changes_since_position": 0},
     )
     ov_full = getattr(ov_res, "structured_content", None)
     assert isinstance(ov_full, dict)
-    assert ov_full["truncated"] is True
+    assert ov_full["truncated"] is False
     assert isinstance(ov_full["changes_since_events"], list)
     assert len(ov_full["changes_since_events"]) == 2
+    assert ov_full["next_changes_since_position"] > 0
     assert isinstance(ov_full["pending_decisions"], list)
     assert len(ov_full["pending_decisions"]) == 1
 

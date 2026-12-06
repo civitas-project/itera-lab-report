@@ -2,6 +2,16 @@
 
 All notable changes to `itera-lab-report` are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## Unreleased — remediation closure
+
+- Durable gate verdicts (G3/G4) now gate `FINALIZE_REPORT`; G0/G1/G2/G6 evaluators added.
+- Exact dedup reauthorization; purpose/attempt-bound blob staging with actor/scope binding.
+- Storage generation identity, journaled restore recovery, abandoned snapshot-pin recovery, fresh-target erasure horizon policy.
+- MCP HTTP real TLS via uvicorn + enforced single-principal bearer mapping; remote report overview parity with byte budgets.
+- Document verifier checks embedded font programs and full body geometry (words/images/tables, both axes).
+- Tier-0 cooperative cancellation with poisoned attempt roots and abandoned-thread cap.
+- CLI `produce` is an explicitly labeled candidate (G4 recorded, not finalized); SDK produce stages before publishing.
+
 ## [0.1.0a1] - 2026-12-02
 
 ### Added

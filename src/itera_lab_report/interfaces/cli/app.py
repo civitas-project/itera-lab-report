@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import time
+import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
@@ -23,9 +26,7 @@ from itera_lab_report.domain.ir import (
     ParagraphNode,
     SectionNode,
     SemanticDocument,
-    TemplateLayer,
     TextRun,
-    compose_template_config,
 )
 from itera_lab_report.domain.values import AcademicPolicyStatus, RiskTier
 from itera_lab_report.infrastructure.bootstrap import (
@@ -36,9 +37,18 @@ from itera_lab_report.infrastructure.bootstrap import (
     start_authority_http_server,
 )
 from itera_lab_report.infrastructure.probes import HostSystemProbe
-from itera_lab_report.interfaces.mcp import serve_mcp_http, serve_mcp_stdio
 from itera_lab_report.interfaces.sdk import IteraLabReportClient
-from itera_lab_report.interfaces.tui import IteraLabReportOperatorApp
+from itera_lab_report.plugins.builtins.computer_networks import (
+    computer_networks_template_config,
+)
+from itera_lab_report.plugins.builtins.database import database_template_config
+from itera_lab_report.plugins.builtins.object_oriented_programming import (
+    oop_template_config,
+)
+
+if TYPE_CHECKING:
+    from itera_lab_report.domain.scopes import CourseInstance, Report
+    from itera_lab_report.domain.state import CanonicalState
 
 app = typer.Typer(
     name="itera-lab-report",
@@ -254,13 +264,34 @@ def service_backup_cmd(
 def service_restore_cmd(
     backup_dir: Annotated[Path, typer.Argument()],
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
+    erasure_horizon: Annotated[Path | None, typer.Option("--erasure-horizon")] = None,
+    fresh_target_erasure_ack: Annotated[bool, typer.Option("--fresh-target-erasure-ack")] = False,  # noqa: FBT002 - typer flag
     *,
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Restore SQLite+CAS backup enforcing erasure barriers and projection consistency."""
-    cli = _client(data_dir, "human_operator")
     try:
-        res = restore_authority(backup_dir, cli.bundle.data_dir)
+        # CRIT-04: freshness must be judged BEFORE opening the bundle, which
+        # would create an empty authority.sqlite3 and mask the fresh target.
+        from itera_lab_report.infrastructure.bootstrap import default_data_dir
+
+        root = (data_dir or default_data_dir()).resolve()
+        if (
+            not (root / "authority.sqlite3").exists()
+            and erasure_horizon is None
+            and not fresh_target_erasure_ack
+        ):
+            raise DomainError(  # noqa: TRY301 - handled by the except below
+                "SECURITY_ERROR",
+                "Fresh-target restore requires --erasure-horizon or --fresh-target-erasure-ack",
+            )
+        cli = _client(data_dir, "human_operator")
+        res = restore_authority(
+            backup_dir,
+            cli.bundle.data_dir,
+            trusted_erasure_horizon_path=erasure_horizon,
+            fresh_target_erasure_ack=fresh_target_erasure_ack,
+        )
     except DomainError as exc:
         if json_output:
             typer.echo(json.dumps({"error": exc.code, "reason": exc.message}))
@@ -573,6 +604,214 @@ def source_ingest_pdf_cmd(
     _emit_json_or_pretty(payload, json_output=json_output, title="Ingested PDF")
 
 
+_COURSE_TEMPLATE_FACTORIES = {
+    "computer-networks": computer_networks_template_config,
+    "database": database_template_config,
+    "object-oriented-programming": oop_template_config,
+}
+
+
+def _canonical_produce_sections(
+    state: CanonicalState, report: Report, course: CourseInstance
+) -> tuple[SectionNode, ...]:
+    """Assemble required template sections from authoritative canonical state."""
+    reports_tasks = [t for t in state.tasks.values() if t.report_id == report.report_id]
+    ordered = sorted(reports_tasks, key=lambda t: t.task_id)
+    tasks_text = (
+        ", ".join(f"{t.task_id} berstatus {t.state.value}" for t in ordered)
+        or "Tidak ada tugas yang tercatat pada laporan ini."
+    )
+    gaps_text = "Tidak ada gap yang tercatat pada laporan ini."
+    texts = {
+        "summary": (
+            f"Laporan {report.report_id} berstatus {report.state.value} "
+            f"pada revisi {report.revision}."
+        ),
+        "documentation": (f"Modul {report.module_id} pada course {course.course_key}."),
+        "tools": "Pipeline render dan verifikasi dokumen itera-lab-report.",
+        "tasks": tasks_text,
+        "references": gaps_text,
+    }
+    return tuple(
+        SectionNode(
+            node_id=f"s_{key}",
+            section_key=key,
+            heading=key.capitalize(),
+            children=(
+                ParagraphNode(
+                    node_id=f"p_{key}",
+                    runs=(
+                        TextRun(
+                            text=texts.get(key, f"Bagian {key} untuk laporan {report.report_id}.")
+                        ),
+                    ),
+                ),
+            ),
+        )
+        for key in ("summary", "documentation", "tools", "tasks", "references")
+    )
+
+
+_COURSE_DISPLAY_NAMES = {
+    "computer-networks": "Jaringan Komputer",
+    "database": "Basis Data",
+    "object-oriented-programming": "Pemrograman Berorientasi Objek",
+}
+
+
+def _produce_canonical_report(
+    cli: IteraLabReportClient,
+    *,
+    report_id: str,
+    title: str,
+    student_name: str,
+    student_nim: str,
+    class_label: str,
+    assistant: str,
+    out_dir: Path,
+    paper_format: str = "B5",
+) -> dict[str, object]:
+    """Render the canonical report from event-sourced state and publish failure-atomically.
+
+    Metadata (course, module, revision, template, date) is derived from the
+    authoritative store/clock — never hardcoded. Rendering happens in an
+    isolated staging directory; PDF/ZIP replace previously accepted artifacts
+    only after document verification and packaging checks pass.
+    """
+    state = cli.bundle.service.replay_canonical_state()
+    report = state.reports.get(report_id)
+    if report is None:
+        raise DomainError("NOT_FOUND", f"Unknown report {report_id!r}")
+    course = state.courses.get(report.course_instance_id)
+    if course is None:
+        raise DomainError(
+            "NOT_FOUND",
+            f"Unknown course instance {report.course_instance_id!r} for report {report_id!r}",
+        )
+    factory = _COURSE_TEMPLATE_FACTORIES.get(course.course_key)
+    if factory is None:
+        raise DomainError(
+            "POLICY_BLOCKER",
+            f"No registered course template for course key {course.course_key!r}",
+        )
+    tpl = factory(version=report.template_version)
+    if tpl.paper_format != paper_format.upper():
+        raise DomainError(
+            "POLICY_BLOCKER",
+            f"Requested paper format {paper_format!r} does not match canonical "
+            f"course template format {tpl.paper_format!r}",
+        )
+    date_label = cli.bundle.clock.now_utc_iso()[:10]
+    module_digits = re.findall(r"\d+", report.module_id)
+    session_no = int(module_digits[-1]) if module_digits else 1
+
+    staged_student = cli.bundle.service.stage_protected_bytes(
+        json.dumps({"name": student_name, "nim": student_nim}).encode("utf-8"),
+        domain=ProtectionDomain.SENSITIVE,
+        content_type="application/json",
+    )
+    doc = SemanticDocument(
+        ir_version="1.0.0",
+        document_id=f"doc_{report_id}",
+        revision=report.revision,
+        template_pin=tpl.composition_digest,
+        metadata=DocumentMetadata(
+            report_id=report_id,
+            course_key=course.course_key,
+            module_number=report.module_id,
+            title=title,
+            cover_title=title,
+            inner_title=title,
+            date_label=date_label,
+            session=session_no,
+            student_protected_ref=staged_student.protected_ref,
+            class_label=class_label,
+            assistants=(assistant,) if assistant else (),
+            course_name=_COURSE_DISPLAY_NAMES.get(course.course_key, course.course_key),
+        ),
+        sections=_canonical_produce_sections(state, report, course),
+    )
+
+    staging_root = out_dir / f".produce-{report_id}-{uuid.uuid4().hex[:12]}"
+    staging_root.mkdir(parents=True, exist_ok=False)
+    try:
+        artifact = cli.bundle.typst_renderer.render(
+            doc,
+            tpl,
+            build_root=staging_root / "build",
+            output_pdf=staging_root / f"{report_id}.pdf",
+            output_svg_dir=staging_root / "svg",
+            staged_assets={},
+            student_display_fields={"name": student_name, "nim": student_nim},
+        )
+        ver = cli.bundle.doc_verifier.verify(artifact, tpl)
+        if not ver.passed:
+            reasons = ver.placeholder_violations or ver.overflow_violations or ver.errors
+            reason_text = (
+                "; ".join(reasons) if reasons else "Rendered document failed verification gate"
+            )
+            raise DomainError("VALIDATION_ERROR", reason_text)
+        pkg = cli.bundle.zip_packager.package(
+            pdf_path=artifact.pdf_path,
+            output_zip=staging_root / f"{report_id}.zip",
+            pdf_archive_name=f"{report_id}.pdf",
+        )
+        if not (pkg.pdf_digest_verified and pkg.privacy_exclusion_verified):
+            raise DomainError(
+                "VALIDATION_ERROR",
+                "Packaged submission failed integrity/privacy verification",
+            )
+        # CLI produce is candidate generation, not authoritative finalization:
+        # it records a deterministic G4 verdict bound to the package digest,
+        # but never G3 (no claim grounding input) and never FINALIZE_REPORT.
+        _record_cli_g4_verdict(cli, state, report, pkg.zip_sha256)
+        final_pdf = out_dir / f"{report_id}.pdf"
+        final_zip = out_dir / f"{report_id}.zip"
+        artifact.pdf_path.replace(final_pdf)
+        pkg.zip_path.replace(final_zip)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+    return {
+        "pdf_path": str(final_pdf),
+        "zip_path": str(final_zip),
+        "page_count": ver.page_count,
+        # Candidate only: document verification passed, but semantic G3 and
+        # authoritative FINALIZE_REPORT have not occurred.
+        "verified": False,
+        "candidate": True,
+        "finalized": False,
+        "g4_verdict_recorded": True,
+        "g3_verdict_recorded": False,
+        "pdf_sha256": artifact.pdf_sha256,
+        "zip_sha256": pkg.zip_sha256,
+    }
+
+
+def _record_cli_g4_verdict(
+    cli: IteraLabReportClient,
+    state: CanonicalState,
+    report: Report,
+    package_sha256: str,
+) -> None:
+    """Record the durable deterministic G4 verdict for a CLI candidate package."""
+    owner = state.workspaces[report.workspace_id].owner_actor
+    env = cli.bundle.service.record_evaluated_gate_verdict(
+        report_id=report.report_id,
+        gate="G4",
+        target_id=f"doc_{report.report_id}",
+        target_revision=report.revision,
+        method="cli-produce-document-verification",
+        artifact_digest=package_sha256,
+        actor_ref=owner,
+        verdict_id=f"verdict_g4_{uuid.uuid4().hex[:12]}",
+    )
+    if env.status != ResultStatus.ACCEPTED:
+        code = env.diagnostics[0].code if env.diagnostics else "EXECUTION_FAILURE"
+        reason = env.diagnostics[0].reason if env.diagnostics else "G4 verdict recording rejected"
+        raise DomainError(code, reason)
+
+
 @app.command("produce")
 def produce_cmd(
     report_id: Annotated[str, typer.Option("--report-id")],
@@ -599,117 +838,21 @@ def produce_cmd(
     *,
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Composite render -> SVG/margin verification -> ZIP packager pipeline."""
+    """Composite render -> SVG/margin verification -> ZIP packager pipeline (canonical)."""
     cli = _client(data_dir, "human_operator")
     out_resolved = out_dir.resolve()
     out_resolved.mkdir(parents=True, exist_ok=True)
-    is_b5 = paper_format.upper() == "B5"
-    base = TemplateLayer(
-        layer_name="itera-base",
-        version="1.0.0",
-        fields={
-            "paper_format": "B5" if is_b5 else "A4",
-            "page_width_mm": 176.0 if is_b5 else 210.0,
-            "page_height_mm": 250.0 if is_b5 else 297.0,
-            "margin_top_pt": 72.0,
-            "margin_bottom_pt": 72.0,
-            "margin_left_pt": 72.0,
-            "margin_right_pt": 72.0,
-            "max_table_width_mm": 125.0 if is_b5 else 155.0,
-            "min_body_font_pt": 12.0,
-            "body_font_family": "Liberation Serif",
-            "line_leading_em": 0.75,
-            "paragraph_spacing_em": 0.75,
-            "required_sections": ("summary",),
-        },
-        overridable_fields=frozenset(),
-    )
-    course = TemplateLayer(
-        layer_name="course-default",
-        version="1.0.0",
-        fields={},
-        overridable_fields=frozenset(),
-    )
-    tpl = compose_template_config(
-        template_id="cli-produce",
-        version="1.0.0",
-        institution_base=base,
-        course_layer=course,
-    )
-    staged_student = cli.bundle.service.stage_protected_bytes(
-        json.dumps({"name": student_name, "nim": student_nim}).encode("utf-8"),
-        domain=ProtectionDomain.SENSITIVE,
-        content_type="application/json",
-    )
-    doc = SemanticDocument(
-        ir_version="1.0.0",
-        document_id=f"doc_{report_id}",
-        revision=1,
-        template_pin=tpl.composition_digest,
-        metadata=DocumentMetadata(
+    try:
+        summary_payload = _produce_canonical_report(
+            cli,
             report_id=report_id,
-            course_key="computer-networks",
-            module_number="1",
             title=title,
-            cover_title=title,
-            inner_title=title,
-            date_label="2026-12-02",
-            session=1,
-            student_protected_ref=staged_student.protected_ref,
+            student_name=student_name,
+            student_nim=student_nim,
             class_label=class_label,
-            assistants=(assistant,) if assistant else (),
-            course_name="ITERA Informatics",
-        ),
-        sections=(
-            SectionNode(
-                node_id="s_summary",
-                section_key="summary",
-                heading="Ringkasan",
-                children=(
-                    ParagraphNode(
-                        node_id="p_1",
-                        runs=(
-                            TextRun(text="Dokumen dihasilkan melalui pipeline itera-lab-report."),
-                        ),
-                    ),
-                ),
-            ),
-        ),
-    )
-    try:
-        artifact = cli.bundle.typst_renderer.render(
-            doc,
-            tpl,
-            build_root=out_resolved / "build",
-            output_pdf=out_resolved / f"{report_id}.pdf",
-            output_svg_dir=out_resolved / "svg",
-            staged_assets={},
-            student_display_fields={"name": student_name, "nim": student_nim},
-        )
-        ver = cli.bundle.doc_verifier.verify(artifact, tpl)
-    except DomainError as exc:
-        if json_output:
-            typer.echo(json.dumps({"error": exc.code, "reason": exc.message}))
-        else:
-            _stderr_console.print(f"[red]{exc.code}[/red]: {exc.message}")
-        raise typer.Exit(code=int(map_domain_error_to_exit_code(exc.code))) from exc
-
-    if not ver.passed:
-        reasons = ver.placeholder_violations or ver.overflow_violations or ver.errors
-        reason_text = (
-            "; ".join(reasons) if reasons else "Rendered document failed verification gate"
-        )
-        if json_output:
-            typer.echo(json.dumps({"error": "VALIDATION_ERROR", "reason": reason_text}))
-        else:
-            _stderr_console.print(f"[red]VALIDATION_ERROR[/red]: {reason_text}")
-        raise typer.Exit(code=int(ExitCode.INPUT_ERROR))
-
-    try:
-        pkg = cli.bundle.zip_packager.package(
-            pdf_path=artifact.pdf_path,
-            output_zip=out_resolved / f"{report_id}.zip",
-            pdf_archive_name=f"{report_id}.pdf",
+            assistant=assistant,
+            out_dir=out_resolved,
+            paper_format=paper_format,
         )
     except DomainError as exc:
         if json_output:
@@ -717,15 +860,6 @@ def produce_cmd(
         else:
             _stderr_console.print(f"[red]{exc.code}[/red]: {exc.message}")
         raise typer.Exit(code=int(map_domain_error_to_exit_code(exc.code))) from exc
-
-    summary_payload = {
-        "pdf_path": str(artifact.pdf_path),
-        "zip_path": str(pkg.zip_path),
-        "page_count": ver.page_count,
-        "verified": ver.passed and pkg.pdf_digest_verified,
-        "pdf_sha256": artifact.pdf_sha256,
-        "zip_sha256": pkg.zip_sha256,
-    }
     _emit_json_or_pretty(summary_payload, json_output=json_output, title="Produce Summary")
 
 
@@ -756,6 +890,8 @@ def tui_cmd(
     actor_ref: Annotated[str, typer.Option("--actor-ref")] = "human_operator",
 ) -> None:
     """Launch keyboard-accessible Textual operator console."""
+    from itera_lab_report.interfaces.tui import IteraLabReportOperatorApp
+
     tui_app = IteraLabReportOperatorApp(
         client=_client(data_dir, actor_ref),
         report_id=report_id,
@@ -769,6 +905,8 @@ def mcp_stdio_cmd(
     actor_ref: Annotated[str, typer.Option("--actor-ref")] = "mcp_external_agent",
 ) -> None:
     """Start official MCP stdio server scoped to explicit external agent identity."""
+    from itera_lab_report.interfaces.mcp import serve_mcp_stdio
+
     serve_mcp_stdio(_client(data_dir, actor_ref))
 
 
@@ -778,10 +916,16 @@ def mcp_http_cmd(
     port: Annotated[int, typer.Option("--port")] = 8765,
     tls_cert: Annotated[Path | None, typer.Option("--tls-cert")] = None,
     tls_key: Annotated[Path | None, typer.Option("--tls-key")] = None,
+    auth_token_env: Annotated[
+        str | None,
+        typer.Option("--auth-token-env", help="Env var holding MCP HTTP bearer token."),
+    ] = None,
     data_dir: Annotated[Path | None, typer.Option("--data-dir")] = None,
     actor_ref: Annotated[str, typer.Option("--actor-ref")] = "mcp_external_agent",
 ) -> None:
     """Start authenticated MCP streamable HTTP transport (TLS required off loopback)."""
+    from itera_lab_report.interfaces.mcp import serve_mcp_http
+
     try:
         serve_mcp_http(
             _client(data_dir, actor_ref),
@@ -789,6 +933,7 @@ def mcp_http_cmd(
             port=port,
             tls_certfile=tls_cert,
             tls_keyfile=tls_key,
+            bearer_token=os.environ.get(auth_token_env) if auth_token_env else None,
         )
     except DomainError as exc:
         _stderr_console.print(f"[red]{exc.code}[/red]: {exc.message}")

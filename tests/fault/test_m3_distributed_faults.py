@@ -53,7 +53,12 @@ if TYPE_CHECKING:
 
 def _setup_authority_env(
     tmp_path: Path,
+    *,
+    plugin_id: str = "itera_lab_report.sandbox.echo",
+    plugin_hash: str | None = None,
 ) -> tuple[AuthorityRuntime, ManualClock, str, str]:
+    if plugin_hash is None:
+        plugin_hash = canonical_sha256_hex({"id": plugin_id, "v": "1.0.0"})
     db_path = tmp_path / "authority" / "events.sqlite3"
     cas_root = tmp_path / "authority" / "cas"
     cas = CasProtectedStore(cas_root, db_path)
@@ -166,6 +171,8 @@ def _setup_authority_env(
                     "ref_id": spec_staged.protected_ref.ref_id,
                     "domain": ProtectionDomain.WORKSPACE.value,
                 },
+                "plugin_id": plugin_id,
+                "plugin_hash": plugin_hash,
             },
         ),
     ]
@@ -407,6 +414,12 @@ def test_worker_sigkill_lease_expiry_reconcile_and_late_fenced_rejection(tmp_pat
             )
             assert lease2 is not None
             assert lease2.fence_token == 2
+            staged_out = cli.stage_blob(
+                b"reconciled-output",
+                domain="workspace",
+                content_type="text/plain",
+                scope_ref=lease2.scope_ref,
+            )
             done2 = cli.submit_attempt_outcome(
                 SubmitAttemptOutcomeRequest(
                     command_id="sub_2",
@@ -416,6 +429,9 @@ def test_worker_sigkill_lease_expiry_reconcile_and_late_fenced_rejection(tmp_pat
                     fence_token=2,
                     expected_operation_revision=lease2.expected_operation_revision,
                     outcome="verified",
+                    artifact_refs=(
+                        {"ref_id": staged_out.ref_id, "domain": staged_out.domain.value},
+                    ),
                 )
             )
             assert done2.status == ResultStatus.ACCEPTED
@@ -492,7 +508,11 @@ def test_invalidation_mid_run_cancels_heartbeat_and_blocks_stale_fence(tmp_path:
 
 @pytest.mark.fault
 def test_transport_interruption_maps_cleanly_to_outcome_unknown(tmp_path: Path) -> None:
-    runtime, _clock, _human_tok, worker_tok = _setup_authority_env(tmp_path)
+    runtime, _clock, _human_tok, worker_tok = _setup_authority_env(
+        tmp_path,
+        plugin_id="p.native",
+        plugin_hash=canonical_sha256_hex({"p": "native"}),
+    )
 
     # Custom httpx transport succeeds claim/download/heartbeat/stage then raises Timeout on outcome!
     class _DroppingTransport(httpx.BaseTransport):

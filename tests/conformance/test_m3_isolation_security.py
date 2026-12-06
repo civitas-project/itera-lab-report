@@ -140,13 +140,14 @@ def test_non_loopback_bind_without_tls_rejected_and_confused_deputy_blocked(tmp_
         )
         assert forged.status_code == 422
 
-        # Human operator with active grant can read blob cleanly
+        # Scoped authorization: a merely-staged blob (not yet referenced by
+        # any report) is not readable over the transport by anyone — the
+        # owning report must reference it first (see remediation A3 test).
         auth_blob = raw_cli.get(
             f"/v1/blobs/sensitive/{secret_blob.protected_ref.ref_id}",
             headers={"Authorization": f"Bearer {human_tok}"},
         )
-        assert auth_blob.status_code == 200
-        assert auth_blob.content == b"SECRET_NIM=123456789"
+        assert auth_blob.status_code == 403
 
 
 @pytest.mark.conformance
