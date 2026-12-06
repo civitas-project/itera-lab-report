@@ -200,12 +200,23 @@ def _build_bwrap_argv(
         "/usr",
         "/usr",
     ]
-    for link_path, target in (("/bin", "usr/bin"), ("/lib", "usr/lib"), ("/lib64", "usr/lib")):
+    for link_path, target in (("/bin", "usr/bin"), ("/lib", "usr/lib")):
         host_entry = Path(link_path)
         if host_entry.is_symlink():
             argv.extend(["--symlink", target, link_path])
         elif host_entry.is_dir():
             argv.extend(["--ro-bind", link_path, link_path])
+
+    # /lib64's target is distro-specific: usr/lib on Arch/Void, usr/lib64 on
+    # Debian/Ubuntu (multiarch, where the ld-linux interpreter lives under
+    # usr/lib/x86_64-linux-gnu). Hardcoding usr/lib makes execvp fail with
+    # ENOENT inside the sandbox on Ubuntu even when the binary exists on the
+    # host, so recreate the host's own symlink target verbatim.
+    lib64_host = Path("/lib64")
+    if lib64_host.is_symlink():
+        argv.extend(["--symlink", str(lib64_host.readlink()), "/lib64"])
+    elif lib64_host.is_dir():
+        argv.extend(["--ro-bind", "/lib64", "/lib64"])
 
     for etc_file in ("/etc/ld.so.cache", "/etc/alternatives", "/etc/ssl/certs"):
         if Path(etc_file).exists():
