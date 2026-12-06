@@ -15,6 +15,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Tests shell out to bwrap/prlimit (plugins/isolation.py invokes
+      # /usr/bin/prlimit inside the sandbox, where only /usr is bound) and
+      # to the typst binary for PDF rendering; ubuntu-latest ships neither
+      # guarantee, so install them explicitly and fail fast if absent.
+      - name: Install native test dependencies (bubblewrap, prlimit, Typst)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap util-linux xz-utils fonts-dejavu-core
+          typst_version="0.15.1"
+          typst_asset="typst-x86_64-unknown-linux-musl.tar.xz"
+          typst_sha256="a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
+          curl -fsSL -o "$RUNNER_TEMP/$typst_asset" \
+            "https://github.com/typst/typst/releases/download/v${typst_version}/${typst_asset}"
+          echo "$typst_sha256  $RUNNER_TEMP/$typst_asset" | sha256sum --check --strict -
+          tar -xJf "$RUNNER_TEMP/$typst_asset" -C "$RUNNER_TEMP"
+          sudo install -m 0755 \
+            "$RUNNER_TEMP/typst-x86_64-unknown-linux-musl/typst" /usr/local/bin/typst
+      - name: Verify native test dependencies
+        run: |
+          command -v bwrap
+          command -v prlimit
+          test -x /usr/bin/prlimit
+          command -v typst
+          typst --version
       - uses: astral-sh/setup-uv@v4
         with:
           python-version: "3.14"
